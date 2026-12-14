@@ -7,7 +7,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 import dm_credits
@@ -205,6 +205,8 @@ def _admin_user_summary(u: User) -> dict:
         "credits_expire_at": u.credits_expire_at.isoformat() if u.credits_expire_at else None,
         "created_at": u.created_at.isoformat() if u.created_at else None,
         "dm_credits": int(u.dm_credits or 0),
+        "whatsapp_phone": u.whatsapp_phone,
+        "must_change_password": bool(u.must_change_password),
     }
 
 
@@ -223,7 +225,12 @@ def admin_list_users(
 
     filters = []
     if len(needle) >= 2:
-        filters.append(func.instr(func.lower(User.email), needle) > 0)
+        filters.append(
+            or_(
+                func.instr(func.lower(User.email), needle) > 0,
+                func.instr(User.whatsapp_phone, needle) > 0,
+            )
+        )
 
     count_stmt = select(func.count(User.id))
     if filters:
@@ -271,6 +278,7 @@ def admin_search_users(
                 "credit_balance": u.credit_balance,
                 "balance_mru_approx": wallet_units_to_mru_display(u.credit_balance),
                 "dm_credits": int(u.dm_credits or 0),
+                "whatsapp_phone": u.whatsapp_phone,
             }
             for u in rows
         ]

@@ -413,7 +413,9 @@ def test_dm_credits(state: dict) -> None:
 
     r = get("/api/auth/me", headers=auth_header(tokB))
     creds = r.json().get("user", {}).get("dm_credits") if r.status_code == 200 else None
-    log_test("Inscription → 10 crédits de bienvenue", creds == 10, f"dm_credits={creds}")
+    log_test("Inscription libre → aucun crédit offert", creds == 0, f"dm_credits={creds}")
+    r = post(f"/api/admin/users/{uid}/grant-dm-credits", json_body={"credits": 10}, headers=auth_header(state["tokenA"]))
+    log_test("Admin ajoute 10 crédits", r.status_code == 200 and r.json().get("dm_credits") == 10, r.text[:120])
 
     r = get("/api/credits/me", headers=auth_header(tokB))
     packs = r.json().get("dm_packs", []) if r.status_code == 200 else []
@@ -498,7 +500,49 @@ def test_dm_credits(state: dict) -> None:
     c_creds = r.json()["user"]["dm_credits"] if r is not None and r.status_code == 200 else None
     r = get("/api/auth/me", headers=auth_header(tokB))
     b_creds = r.json()["user"]["dm_credits"] if r.status_code == 200 else None
-    log_test("Parrainage inscription : filleul 10+3, parrain 25+3", c_creds == 13 and b_creds == 28, f"C={c_creds} B={b_creds}")
+    log_test("Parrainage inscription : filleul 0+3, parrain 25+3", c_creds == 3 and b_creds == 28, f"C={c_creds} B={b_creds}")
+
+
+def test_admin_created_accounts(state: dict) -> None:
+    section("Comptes créés par l'admin : numéro + mot de passe temporaire")
+    adm = auth_header(state["tokenA"])
+    r = post("/api/admin/users", json_body={"whatsapp": "41234567", "bac_filiere": "d"}, headers=adm)
+    j = r.json() if r.status_code == 200 else {}
+    log_test("Création élève (numéro national → +222)", j.get("login") == "+22241234567" and len(j.get("temp_password", "")) == 10, r.text[:160])
+    log_test("10 crédits de bienvenue", j.get("dm_credits") == 10, str(j.get("dm_credits")))
+    temp, uid = j.get("temp_password", ""), j.get("user_id")
+
+    r = post("/api/admin/users", json_body={"whatsapp": "+222 41 23 45 67"}, headers=adm)
+    log_test("Même numéro → 409", r.status_code == 409, f"status={r.status_code}")
+    r = post("/api/admin/users", json_body={"whatsapp": "41239999"}, headers=auth_header(state["tokenB"]))
+    log_test("Création par un non-admin → 403", r.status_code == 403, f"status={r.status_code}")
+
+    r = post("/api/auth/login", json_body={"email": "41 23 45 67", "password": temp})
+    tok = r.json().get("access_token") if r.status_code == 200 else None
+    log_test("Connexion avec le numéro", tok is not None and r.json()["user"]["must_change_password"] is True, r.text[:160])
+    r = post("/api/auth/login", json_body={"email": "41234567", "password": "mauvais-mdp"})
+    log_test("Mauvais mot de passe → 401", r.status_code == 401, f"status={r.status_code}")
+
+    me_ = get("/api/auth/me", headers=auth_header(tok)).json()["user"]
+    log_test("/me : changement obligatoire + série D", me_["must_change_password"] is True and me_["bac_filiere"] == "D", str(me_)[:160])
+
+    r = post("/api/auth/change-password", json_body={"current_password": "faux", "new_password": "nouveauMdp42"}, headers=auth_header(tok))
+    log_test("Changement avec mauvais mdp actuel → 400", r.status_code == 400, f"status={r.status_code}")
+    r = post("/api/auth/change-password", json_body={"current_password": temp, "new_password": "nouveauMdp42"}, headers=auth_header(tok))
+    log_test("Changement de mot de passe", r.status_code == 200, r.text[:120])
+    me_ = get("/api/auth/me", headers=auth_header(tok)).json()["user"]
+    log_test("Flag levé après changement", me_["must_change_password"] is False, str(me_.get("must_change_password")))
+    r = post("/api/auth/login", json_body={"email": "+22241234567", "password": "nouveauMdp42"})
+    log_test("Connexion avec le nouveau mot de passe", r.status_code == 200, f"status={r.status_code}")
+
+    r = post(f"/api/admin/users/{uid}/reset-password", headers=adm)
+    j = r.json() if r.status_code == 200 else {}
+    log_test("Réinitialisation admin → nouveau mdp temporaire", len(j.get("temp_password", "")) == 10, r.text[:120])
+    r = post("/api/auth/login", json_body={"email": "41234567", "password": j.get("temp_password", "")})
+    log_test("Connexion avec le mdp réinitialisé (à changer)", r.status_code == 200 and r.json()["user"]["must_change_password"] is True, r.text[:120])
+
+    r = get("/api/admin/users?q=4123", headers=adm)
+    log_test("Recherche admin par numéro", r.status_code == 200 and any(u["id"] == uid for u in r.json().get("users", [])), r.text[:120])
 
 # ─── Main ────────────────────────────────────────────────────────────────────
 def main():
@@ -514,6 +558,7 @@ def main():
         test_admin_flow(state)
         test_s2s(state)
         test_dm_credits(state)
+        test_admin_created_accounts(state)
     finally:
         stop_server(proc)
 

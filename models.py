@@ -97,6 +97,9 @@ class User(Base):
     dm_credits: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="0", default=0
     )
+    # Compte créé par un admin (ou mot de passe réinitialisé par un admin) :
+    # l'élève doit choisir son propre mot de passe à la connexion suivante.
+    must_change_password: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), default=False)
 
     topup_requests: Mapped[list["CreditTopUpRequest"]] = relationship(
         "CreditTopUpRequest", back_populates="user", cascade="all, delete-orphan"

@@ -82,6 +82,7 @@ def ensure_dm_credits_schema(engine: Engine) -> None:
     _add_column_safe(engine, "users", "dm_credits", "INTEGER NOT NULL DEFAULT 0")
     _add_column_safe(engine, "credit_top_up_requests", "requested_pack_credits", "INTEGER NULL")
     _add_column_safe(engine, "credit_top_up_requests", "dm_credits_granted", "INTEGER NULL")
+    _add_column_safe(engine, "users", "must_change_password", "BOOLEAN NOT NULL DEFAULT 0")
     if not fresh:
         return
     try:

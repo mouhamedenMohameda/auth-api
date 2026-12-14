@@ -10,8 +10,6 @@ from sqlalchemy.orm import Session
 
 from credits_logic import (
     registration_bonus_credits,
-    registration_free_hints_count,
-    registration_free_hints_validity_hours,
     registration_validity_days,
 )
 from credits_wallet import as_utc_aware, utc_now, wallet_block_reason
@@ -20,7 +18,6 @@ from database import get_db
 from deps import auth_required, get_current_user_optional, require_user
 from models import User
 from pricing import wallet_units_to_mru_display
-import dm_credits
 from phone_norm import normalize_nni, normalize_whatsapp
 from referrals import (
     attach_referrer_and_apply_signup_bonus,
@@ -67,7 +64,26 @@ def _user_payload(u: User) -> dict:
         "nni_masked": _mask_nni(u.nni),
         "whatsapp_masked": _mask_phone(u.whatsapp_phone),
         "is_admin": email_matches_designated_admin(u.email),
+        "must_change_password": bool(u.must_change_password),
     }
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    raw = (os.getenv(name) or "").strip().lower()
+    if not raw:
+        return default
+    return raw in ("1", "true", "yes", "on")
+
+
+def public_registration_enabled() -> bool:
+    """Inscription libre (``/auth/register``). Débloque-moi crée les comptes depuis l'admin ;
+    laisser à true seulement si une autre app du portefeuille partagé en a besoin."""
+    return _env_flag("PUBLIC_REGISTRATION", True)
+
+
+def self_password_reset_enabled() -> bool:
+    """Réinitialisation « e-mail + NNI + WhatsApp » (faible). Débloque-moi passe par l'admin."""
+    return _env_flag("SELF_PASSWORD_RESET", True)
 
 
 class RegisterBody(BaseModel):
@@ -91,8 +107,14 @@ class RegisterBody(BaseModel):
 
 
 class LoginBody(BaseModel):
-    email: EmailStr
+    # E-mail OU numéro WhatsApp (les comptes créés par l'admin se connectent au numéro).
+    email: str = Field(min_length=3, max_length=254)
     password: str
+
+
+class ChangePasswordBody(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class ResetBody(BaseModel):
@@ -129,10 +151,14 @@ def register(request: Request, body: RegisterBody, db: Session = Depends(get_db)
             status_code=403,
             detail="Les inscriptions sont désactivées lorsque AUTH_REQUIRED=false.",
         )
+    if not public_registration_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Les comptes sont créés sur demande : contacte-nous sur WhatsApp.",
+        )
     bonus = registration_bonus_credits()
-    # Débloque-moi : crédits offerts à l'inscription, sans expiration
-    # (remplacent les anciennes « corrections gratuites 24 h »).
-    welcome_credits = dm_credits.signup_credits()
+    # Les crédits Débloque-moi de bienvenue ne sont donnés qu'aux comptes créés
+    # par l'admin (voir routes/admin_users.py) : pas de crédits gratuits en libre-service.
     user = User(
         email=body.email.strip().lower(),
         password_hash=hash_password(body.password),
@@ -155,8 +181,6 @@ def register(request: Request, body: RegisterBody, db: Session = Depends(get_db)
             status_code=400,
             detail="Cet e-mail, ce NNI ou ce numéro WhatsApp est déjà enregistré.",
         ) from None
-    if welcome_credits > 0:
-        dm_credits.grant(db, user.id, welcome_credits, "signup", note="Crédits de bienvenue")
     apply_designated_admin(db)
     db.refresh(user)
     # Parrainage : tolérant — un code invalide / inconnu / self-référence n'empêche pas l'inscription.
@@ -181,8 +205,19 @@ def login(request: Request, body: LoginBody, db: Session = Depends(get_db)):
             status_code=403,
             detail="La connexion est désactivée lorsque AUTH_REQUIRED=false.",
         )
-    email = body.email.strip().lower()
-    user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
+    ident = body.email.strip()
+    if "@" in ident:
+        email = ident.lower()
+        user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
+    else:
+        email = ""
+        try:
+            phone = normalize_whatsapp(ident)
+        except ValueError:
+            raise HTTPException(status_code=401, detail="Numéro ou mot de passe incorrect.") from None
+        user = db.execute(select(User).where(User.whatsapp_phone == phone)).scalar_one_or_none()
+        if user is None or not verify_password(body.password, user.password_hash):
+            raise HTTPException(status_code=401, detail="Numéro ou mot de passe incorrect.")
     if user and verify_password(body.password, user.password_hash):
         token = create_access_token(user.id, user.email)
         return {
@@ -193,12 +228,6 @@ def login(request: Request, body: LoginBody, db: Session = Depends(get_db)):
     if user is None and email in _LEGACY_REREGISTER_LOGIN_HINT_EMAILS:
         raise HTTPException(status_code=401, detail=_LEGACY_REREGISTER_LOGIN_HINT_DETAIL)
     raise HTTPException(status_code=401, detail="E-mail ou mot de passe incorrect.")
-    token = create_access_token(user.id, user.email)
-    return {
-        "access_token": token,
-        "token_type": "bearer",
-        "user": _user_payload(user),
-    }
 
 
 @router.get("/auth/me")
@@ -241,6 +270,8 @@ def me(
             "bac_filiere": u.bac_filiere,
             # Crédits Débloque-moi (1 crédit = 1 correction ou 1 photo)
             "dm_credits": int(u.dm_credits or 0),
+            # Mot de passe temporaire donné par l'admin : à changer avant de continuer
+            "must_change_password": bool(u.must_change_password),
         },
     }
 
@@ -280,8 +311,8 @@ def update_profile(
 @router.post("/auth/reset-password")
 def reset_password(request: Request, body: ResetBody, db: Session = Depends(get_db)):
     """Met à jour le mot de passe si e-mail + NNI + WhatsApp correspondent au compte (pas d’OTP ni WhatsApp automatique)."""
-    if not auth_required():
-        raise HTTPException(status_code=403, detail="Réinitialisation indisponible.")
+    if not auth_required() or not self_password_reset_enabled():
+        raise HTTPException(status_code=403, detail="Réinitialisation indisponible : contacte-nous sur WhatsApp.")
     email = body.email.strip().lower()
     user = db.execute(
         select(User).where(
@@ -300,3 +331,23 @@ def reset_password(request: Request, body: ResetBody, db: Session = Depends(get_
     db.add(user)
     db.commit()
     return {"message": "Mot de passe mis à jour. Tu peux te connecter avec le nouveau mot de passe."}
+
+
+@router.post("/auth/change-password")
+def change_password(
+    body: ChangePasswordBody,
+    user: Optional[User] = Depends(require_user),
+    db: Session = Depends(get_db),
+):
+    """L'utilisateur connecté remplace son mot de passe (obligatoire après un mot de passe temporaire)."""
+    if user is None:
+        raise HTTPException(status_code=403, detail="Authentification désactivée.")
+    u = db.get(User, user.id)
+    if not u or not verify_password(body.current_password, u.password_hash):
+        raise HTTPException(status_code=400, detail="Mot de passe actuel incorrect.")
+    if body.current_password == body.new_password:
+        raise HTTPException(status_code=400, detail="Choisis un mot de passe différent de l'actuel.")
+    u.password_hash = hash_password(body.new_password)
+    u.must_change_password = False
+    db.commit()
+    return {"ok": True}
