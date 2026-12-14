@@ -4,10 +4,11 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+import dm_credits
 from credits_wallet import wallet_block_reason
 from database import get_db
 from deps import auth_required, get_current_user_optional, require_user
@@ -57,9 +58,12 @@ def credits_me(
         "block_reason": blocked,
         "email": u.email,
         "is_admin": bool(u.is_admin),
-        # Free hints
+        # Free hints (ancien système, conservé pour compatibilité)
         "free_hints_remaining": fh_remaining,
         "free_hints_expires_at": fh_exp.isoformat() if fh_exp else None,
+        # Crédits Débloque-moi
+        "dm_credits": int(u.dm_credits or 0),
+        "dm_packs": dm_credits.packs_payload(),
     }
 
 
@@ -70,6 +74,8 @@ def credits_pricing_info():
         "mru_per_usd": MRU_PER_USD,
         "customer_margin_multiplier": MARGIN_MULTIPLIER,
         "wallet_micro_per_mru": MRU_WALLET_MICRO,
+        "dm_packs": dm_credits.packs_payload(),
+        "dm_signup_credits": dm_credits.signup_credits(),
     }
 
 
@@ -78,6 +84,7 @@ async def create_topup_request(
     db: Session = Depends(get_db),
     user: Optional[User] = Depends(require_user),
     file: UploadFile = File(...),
+    pack_credits: Optional[int] = Form(default=None),
 ):
     if not auth_required():
         raise HTTPException(
@@ -85,6 +92,8 @@ async def create_topup_request(
         )
     if user is None:
         raise HTTPException(status_code=401, detail="Connexion requise.")
+    if pack_credits is not None and dm_credits.find_pack(pack_credits) is None:
+        raise HTTPException(status_code=400, detail="Pack de crédits inconnu.")
     ext = Path(file.filename or "").suffix.lower()
     if ext not in ALLOWED_EXT:
         raise HTTPException(
@@ -105,6 +114,7 @@ async def create_topup_request(
         stored_filename=rel,
         original_filename=(file.filename or "capture")[:240],
         status="pending",
+        requested_pack_credits=pack_credits,
     )
     db.add(row)
     db.commit()
@@ -147,6 +157,8 @@ def my_topup_requests(
                     else None
                 ),
                 "admin_note": r.admin_note,
+                "requested_pack_credits": r.requested_pack_credits,
+                "dm_credits_granted": r.dm_credits_granted,
             }
             for r in rows
         ],

@@ -67,3 +67,32 @@ def ensure_free_hints_schema(engine: Engine) -> None:
 def ensure_profile_schema(engine: Engine) -> None:
     """Ajoute la colonne bac_filiere (série du bac : C / D) à users."""
     _add_column_safe(engine, "users", "bac_filiere", "VARCHAR(4) NULL")
+
+
+def ensure_dm_credits_schema(engine: Engine) -> None:
+    """Crédits Débloque-moi : colonne ``users.dm_credits`` et colonnes de pack sur les recharges.
+
+    À la première création de ``users.dm_credits``, les corrections gratuites
+    encore valides (``free_hints_remaining`` non expirées) deviennent des crédits,
+    pour qu'aucun élève ne perde ce qu'il avait. La table ``dm_credit_transactions``
+    est créée par ``metadata.create_all``.
+    """
+    insp = inspect(engine)
+    fresh = "users" in insp.get_table_names() and not _has_column(insp, "users", "dm_credits")
+    _add_column_safe(engine, "users", "dm_credits", "INTEGER NOT NULL DEFAULT 0")
+    _add_column_safe(engine, "credit_top_up_requests", "requested_pack_credits", "INTEGER NULL")
+    _add_column_safe(engine, "credit_top_up_requests", "dm_credits_granted", "INTEGER NULL")
+    if not fresh:
+        return
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "UPDATE users SET dm_credits = free_hints_remaining "
+                    "WHERE free_hints_remaining > 0 AND free_hints_expires_at IS NOT NULL "
+                    "AND free_hints_expires_at > CURRENT_TIMESTAMP"
+                )
+            )
+        logger.info("schema_migrate: free hints encore valides reportés en crédits Débloque-moi")
+    except Exception as e:
+        logger.warning("schema_migrate: report des free hints impossible (%s)", e)

@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 from database import get_db
 from deps import require_user
 from models import User
-from pricing import wallet_units_to_mru_display
 from referrals import referral_stats
 
 router = APIRouter(tags=["referrals"])
@@ -24,10 +23,10 @@ def my_referral_info(
     """Code de parrainage + URL de partage + stats agrégées du connecté."""
     fresh = db.get(User, user.id)
     stats = referral_stats(db, fresh)
-    # Affichage MRU pour l'UI (les unités brutes ne parlent pas à l'utilisateur).
+    # Les bonus sont en crédits Débloque-moi (voir referrals.py).
     return {
         **stats,
-        "bonus_signup_mru": wallet_units_to_mru_display(int(stats.get("bonus_signup_units") or 0)),
-        "bonus_paid_mru_referrer": wallet_units_to_mru_display(int(stats.get("bonus_paid_units_referrer") or 0)),
-        "bonus_paid_mru_referred": wallet_units_to_mru_display(int(stats.get("bonus_paid_units_referred") or 0)),
+        "bonus_signup_credits": int(stats.get("bonus_signup_units") or 0),
+        "bonus_paid_credits_referrer": int(stats.get("bonus_paid_units_referrer") or 0),
+        "bonus_paid_credits_referred": int(stats.get("bonus_paid_units_referred") or 0),
     }

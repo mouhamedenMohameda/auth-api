@@ -327,7 +327,7 @@ def test_admin_flow(state: dict) -> None:
 
     # User B id ?
     r = get(
-        "/api/admin/users/search?email=userB@radar-mr.com",
+        "/api/admin/users/search?q=userB@radar-mr.com",
         headers=auth_header(state["tokenA"]),
     )
     if expect(r, 200, "GET /api/admin/users/search", "users"):
@@ -403,6 +403,103 @@ def test_s2s(state: dict) -> None:
     expect(r, 422, "POST /s2s/wallet/debit amount<=0 → 422")
 
 
+def test_dm_credits(state: dict) -> None:
+    section("Crédits Débloque-moi : bienvenue, consommation, remboursement, packs, admin, parrainage")
+    tokB = state.get("tokenB")
+    uid = state.get("userB_id")
+    if not tokB or not uid:
+        log_test("Pré-requis user B", False, "tokenB / userB_id manquant")
+        return
+
+    r = get("/api/auth/me", headers=auth_header(tokB))
+    creds = r.json().get("user", {}).get("dm_credits") if r.status_code == 200 else None
+    log_test("Inscription → 10 crédits de bienvenue", creds == 10, f"dm_credits={creds}")
+
+    r = get("/api/credits/me", headers=auth_header(tokB))
+    packs = r.json().get("dm_packs", []) if r.status_code == 200 else []
+    log_test(
+        "GET /api/credits/me expose les packs 10/30/100",
+        [p["credits"] for p in packs] == [10, 30, 100] and [p["price_mru"] for p in packs] == [10, 27, 80],
+        str(packs),
+    )
+
+    r = post("/s2s/dm-credits/consume", json_body={"user_id": uid, "note": "hint L4"}, headers=s2s_header())
+    j = r.json() if r.status_code == 200 else {}
+    log_test("Consommation 1 crédit → 9", j.get("consumed") is True and j.get("credits") == 9, str(j))
+    tx = j.get("transaction_id")
+
+    r = post("/s2s/dm-credits/refund", json_body={"user_id": uid, "transaction_id": tx}, headers=s2s_header())
+    j = r.json() if r.status_code == 200 else {}
+    log_test("Remboursement → 10", j.get("refunded") is True and j.get("credits") == 10, str(j))
+    r = post("/s2s/dm-credits/refund", json_body={"user_id": uid, "transaction_id": tx}, headers=s2s_header())
+    j = r.json() if r.status_code == 200 else {}
+    log_test("Double remboursement refusé", j.get("refunded") is False and j.get("credits") == 10, str(j))
+
+    r = post("/s2s/dm-credits/consume", json_body={"user_id": uid, "amount": 10}, headers=s2s_header())
+    r = post("/s2s/dm-credits/consume", json_body={"user_id": uid}, headers=s2s_header())
+    j = r.json() if r.status_code == 200 else {}
+    log_test("Solde à 0 → consommation refusée", j.get("consumed") is False and j.get("credits") == 0, str(j))
+
+    r = post("/s2s/dm-credits/consume", json_body={"user_id": uid}, headers={})
+    log_test("Consommation sans clé S2S → 401", r.status_code == 401, f"status={r.status_code}")
+
+    fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
+    r = httpx.post(
+        f"{BASE}/api/credits/topup-requests",
+        files={"file": ("preuve.png", io.BytesIO(fake_png), "image/png")},
+        data={"pack_credits": "7"},
+        headers=auth_header(tokB), timeout=10.0,
+    )
+    log_test("Recharge avec un pack inconnu → 400", r.status_code == 400, f"status={r.status_code}")
+    r = httpx.post(
+        f"{BASE}/api/credits/topup-requests",
+        files={"file": ("preuve.png", io.BytesIO(fake_png), "image/png")},
+        data={"pack_credits": "30"},
+        headers=auth_header(tokB), timeout=10.0,
+    )
+    topup_id = r.json().get("id") if r.status_code == 200 else None
+    log_test("Recharge pack 30 enregistrée", topup_id is not None, f"status={r.status_code}")
+
+    r = get("/api/admin/credit-topups?status=pending", headers=auth_header(state["tokenA"]))
+    row = next((x for x in r.json().get("requests", []) if x["id"] == topup_id), {}) if r.status_code == 200 else {}
+    log_test(
+        "Admin voit le pack demandé (30 crédits, 27 MRU)",
+        row.get("requested_pack_credits") == 30 and row.get("requested_pack_price_mru") == 27,
+        str({k: row.get(k) for k in ("requested_pack_credits", "requested_pack_price_mru")}),
+    )
+    r = post(
+        f"/api/admin/credit-topups/{topup_id}/approve",
+        json_body={"dm_credits": 30, "admin_note": "Pack 30"},
+        headers=auth_header(state["tokenA"]),
+    )
+    j = r.json() if r.status_code == 200 else {}
+    log_test("Validation admin → +30 crédits", j.get("dm_credits") == 30, str({k: j.get(k) for k in ("dm_credits", "dm_credits_granted")}))
+
+    r = post(f"/api/admin/users/{uid}/grant-dm-credits", json_body={"credits": -5}, headers=auth_header(state["tokenA"]))
+    j = r.json() if r.status_code == 200 else {}
+    log_test("Retrait manuel -5 → 25", j.get("dm_credits") == 25, str(j))
+    r = post(f"/api/admin/users/{uid}/grant-dm-credits", json_body={"credits": -1000}, headers=auth_header(state["tokenA"]))
+    log_test("Retrait au-delà du solde → 400", r.status_code == 400, f"status={r.status_code}")
+    r = post(f"/api/admin/users/{uid}/grant-dm-credits", json_body={"credits": 5}, headers=auth_header(tokB))
+    log_test("Ajustement par un non-admin → 403", r.status_code in (401, 403), f"status={r.status_code}")
+
+    # Parrainage : C s'inscrit avec le code de B
+    r = get("/api/referrals/me", headers=auth_header(tokB))
+    code = r.json().get("referral_code") if r.status_code == 200 else None
+    r = post(
+        "/api/auth/register",
+        json_body={
+            "email": "userC@radar-mr.com", "password": "motdepasseTest123",
+            "nni": "5555555555", "whatsapp": "+22245555555", "referral_code": code,
+        },
+    )
+    tokC = r.json().get("access_token") if r.status_code == 200 else None
+    r = get("/api/auth/me", headers=auth_header(tokC)) if tokC else None
+    c_creds = r.json()["user"]["dm_credits"] if r is not None and r.status_code == 200 else None
+    r = get("/api/auth/me", headers=auth_header(tokB))
+    b_creds = r.json()["user"]["dm_credits"] if r.status_code == 200 else None
+    log_test("Parrainage inscription : filleul 10+3, parrain 25+3", c_creds == 13 and b_creds == 28, f"C={c_creds} B={b_creds}")
+
 # ─── Main ────────────────────────────────────────────────────────────────────
 def main():
     print(f"{BOLD}Lancement du serveur de test sur {BASE}...{RESET}")
@@ -416,6 +513,7 @@ def main():
         test_topup_request(state)
         test_admin_flow(state)
         test_s2s(state)
+        test_dm_credits(state)
     finally:
         stop_server(proc)
 

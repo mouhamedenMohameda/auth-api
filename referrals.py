@@ -5,7 +5,7 @@ Deux étapes :
   - ``first_paid_topup_approved`` : gros bonus quand le filleul fait sa 1ère recharge approuvée.
     Cette étape est la VRAIE valeur (le filleul a prouvé qu'il est un user réel, pas un bot).
 
-Tous les bonus sont en **unités portefeuille** (cf. ``pricing.MRU_WALLET_MICRO``). Les montants par défaut
+Tous les bonus sont en **crédits Débloque-moi** (cf. ``dm_credits``). Les montants par défaut
 sont conservateurs et surchargeables via env. Idempotence garantie par ``UniqueConstraint(referred_user_id, kind)``.
 """
 
@@ -20,9 +20,8 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from credits_wallet import credit_credits
+import dm_credits
 from models import ReferralEvent, User
-from pricing import MRU_WALLET_MICRO
 
 logger = logging.getLogger(__name__)
 
@@ -42,32 +41,23 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+# Bonus en crédits Débloque-moi (1 crédit = 1 correction). Les colonnes
+# ``referral_events.*_bonus_units`` contiennent désormais des crédits.
+
+
 def signup_bonus_units() -> int:
-    """Bonus immédiat au signup. Désactivé par défaut (0) — remplacé par
-    les ``free hints`` (10 corrections gratuites en 24h cf. credits_logic).
-    """
-    raw = os.getenv("REFERRAL_SIGNUP_BONUS_UNITS")
-    if raw is None or str(raw).strip() == "":
-        return 0
-    return _env_int("REFERRAL_SIGNUP_BONUS_UNITS", 0)
+    """Crédits offerts au parrain ET au filleul à l'inscription du filleul. Défaut : 3."""
+    return _env_int("REFERRAL_SIGNUP_BONUS_CREDITS", 3)
 
 
 def paid_topup_bonus_units_referrer() -> int:
-    """Bonus au parrain quand le filleul fait sa 1ère recharge approuvée.
-    Défaut : 2 MRU.
-    """
-    raw = os.getenv("REFERRAL_PAID_TOPUP_BONUS_UNITS_REFERRER")
-    if raw is None or str(raw).strip() == "":
-        return 2 * MRU_WALLET_MICRO
-    return _env_int("REFERRAL_PAID_TOPUP_BONUS_UNITS_REFERRER", 2 * MRU_WALLET_MICRO)
+    """Crédits offerts au parrain à la 1ère recharge approuvée du filleul. Défaut : 5."""
+    return _env_int("REFERRAL_PAID_TOPUP_BONUS_CREDITS_REFERRER", 5)
 
 
 def paid_topup_bonus_units_referred() -> int:
-    """Bonus côté filleul à sa 1ère recharge approuvée. Défaut : 2 MRU."""
-    raw = os.getenv("REFERRAL_PAID_TOPUP_BONUS_UNITS_REFERRED")
-    if raw is None or str(raw).strip() == "":
-        return 2 * MRU_WALLET_MICRO
-    return _env_int("REFERRAL_PAID_TOPUP_BONUS_UNITS_REFERRED", 2 * MRU_WALLET_MICRO)
+    """Crédits offerts au filleul à sa 1ère recharge approuvée. Défaut : 5."""
+    return _env_int("REFERRAL_PAID_TOPUP_BONUS_CREDITS_REFERRED", 5)
 
 
 def referrer_max_active_referrals() -> int:
@@ -199,8 +189,8 @@ def attach_referrer_and_apply_signup_bonus(
         db.rollback()
         return referrer
 
-    credit_credits(db, referrer, bonus)
-    credit_credits(db, new_user, bonus)
+    dm_credits.grant(db, referrer.id, bonus, "referral", note=f"Parrainage : inscription de #{new_user.id}")
+    dm_credits.grant(db, new_user.id, bonus, "referral", note=f"Parrainage : invité par #{referrer.id}")
     return referrer
 
 
@@ -249,9 +239,9 @@ def apply_first_paid_topup_bonus_if_needed(db: Session, user: User) -> Optional[
         return None
 
     if bonus_referrer > 0:
-        credit_credits(db, referrer, bonus_referrer)
+        dm_credits.grant(db, referrer.id, bonus_referrer, "referral", note=f"Parrainage : 1re recharge de #{fresh.id}")
     if bonus_referred > 0:
-        credit_credits(db, fresh, bonus_referred)
+        dm_credits.grant(db, fresh.id, bonus_referred, "referral", note="Parrainage : 1re recharge")
     return event
 
 

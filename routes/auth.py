@@ -20,6 +20,7 @@ from database import get_db
 from deps import auth_required, get_current_user_optional, require_user
 from models import User
 from pricing import wallet_units_to_mru_display
+import dm_credits
 from phone_norm import normalize_nni, normalize_whatsapp
 from referrals import (
     attach_referrer_and_apply_signup_bonus,
@@ -129,12 +130,9 @@ def register(request: Request, body: RegisterBody, db: Session = Depends(get_db)
             detail="Les inscriptions sont désactivées lorsque AUTH_REQUIRED=false.",
         )
     bonus = registration_bonus_credits()
-    free_hints = registration_free_hints_count()
-    free_hints_expires = (
-        (utc_now() + timedelta(hours=registration_free_hints_validity_hours()))
-        if free_hints > 0
-        else None
-    )
+    # Débloque-moi : crédits offerts à l'inscription, sans expiration
+    # (remplacent les anciennes « corrections gratuites 24 h »).
+    welcome_credits = dm_credits.signup_credits()
     user = User(
         email=body.email.strip().lower(),
         password_hash=hash_password(body.password),
@@ -142,8 +140,9 @@ def register(request: Request, body: RegisterBody, db: Session = Depends(get_db)
         whatsapp_phone=body.whatsapp,
         credit_balance=bonus,
         credits_expire_at=(utc_now() + timedelta(days=registration_validity_days())) if bonus > 0 else None,
-        free_hints_remaining=free_hints,
-        free_hints_expires_at=free_hints_expires,
+        free_hints_remaining=0,
+        free_hints_expires_at=None,
+        dm_credits=0,
         referral_code=generate_unique_code(db),
     )
     db.add(user)
@@ -156,6 +155,8 @@ def register(request: Request, body: RegisterBody, db: Session = Depends(get_db)
             status_code=400,
             detail="Cet e-mail, ce NNI ou ce numéro WhatsApp est déjà enregistré.",
         ) from None
+    if welcome_credits > 0:
+        dm_credits.grant(db, user.id, welcome_credits, "signup", note="Crédits de bienvenue")
     apply_designated_admin(db)
     db.refresh(user)
     # Parrainage : tolérant — un code invalide / inconnu / self-référence n'empêche pas l'inscription.
@@ -238,6 +239,8 @@ def me(
             "free_hints_expires_at": fh_exp.isoformat() if fh_exp else None,
             # Série du bac (Débloque-moi) : "C", "D" ou None si pas encore choisie
             "bac_filiere": u.bac_filiere,
+            # Crédits Débloque-moi (1 crédit = 1 correction ou 1 photo)
+            "dm_credits": int(u.dm_credits or 0),
         },
     }
 

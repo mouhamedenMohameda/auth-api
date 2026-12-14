@@ -27,6 +27,7 @@ from credits_wallet import (
     utc_now,
     wallet_block_reason,
 )
+import dm_credits
 from database import get_db
 from models import User, WalletTransaction
 from pricing import wallet_units_to_mru_display
@@ -271,3 +272,81 @@ def wallet_credit(
         balance_mru=wallet_units_to_mru_display(new_balance),
         transaction_id=tx.id,
     )
+
+
+# ─── /s2s/dm-credits/* — crédits Débloque-moi ────────────────────────────────
+
+
+class DmCreditsMeResponse(BaseModel):
+    user_id: int
+    credits: int
+
+
+@router.get("/dm-credits/me", response_model=DmCreditsMeResponse)
+def dm_credits_me(
+    user_id: int,
+    db: Session = Depends(get_db),
+    app_id: str = Depends(require_s2s_app),  # noqa: ARG001
+):
+    u = _user_or_404(db, user_id)
+    return DmCreditsMeResponse(user_id=u.id, credits=int(u.dm_credits or 0))
+
+
+class DmConsumeBody(BaseModel):
+    user_id: int
+    amount: int = Field(default=1, ge=1, le=100)
+    external_ref: Optional[str] = Field(default=None, max_length=128)
+    note: Optional[str] = Field(default=None, max_length=256)
+
+
+class DmConsumeResponse(BaseModel):
+    consumed: bool
+    credits: int
+    transaction_id: Optional[int] = None
+
+
+@router.post("/dm-credits/consume", response_model=DmConsumeResponse)
+def dm_credits_consume(
+    body: DmConsumeBody,
+    db: Session = Depends(get_db),
+    app_id: str = Depends(require_s2s_app),
+):
+    """Débite ``amount`` crédits AVANT l'appel IA. ``consumed=False`` si le solde est insuffisant.
+
+    En cas d'échec de l'IA, l'app rend les crédits via ``/dm-credits/refund``.
+    """
+    _user_or_404(db, body.user_id)
+    tx = dm_credits.consume(
+        db, body.user_id, body.amount,
+        app_id=app_id, external_ref=body.external_ref, note=body.note,
+    )
+    u = db.get(User, body.user_id)
+    return DmConsumeResponse(
+        consumed=tx is not None,
+        credits=int(u.dm_credits or 0),
+        transaction_id=tx.id if tx else None,
+    )
+
+
+class DmRefundBody(BaseModel):
+    user_id: int
+    transaction_id: int
+    note: Optional[str] = Field(default=None, max_length=256)
+
+
+class DmRefundResponse(BaseModel):
+    refunded: bool
+    credits: int
+
+
+@router.post("/dm-credits/refund", response_model=DmRefundResponse)
+def dm_credits_refund(
+    body: DmRefundBody,
+    db: Session = Depends(get_db),
+    app_id: str = Depends(require_s2s_app),
+):
+    """Rend les crédits d'une consommation (une seule fois par consommation)."""
+    _user_or_404(db, body.user_id)
+    tx = dm_credits.refund(db, body.user_id, body.transaction_id, app_id=app_id, note=body.note)
+    u = db.get(User, body.user_id)
+    return DmRefundResponse(refunded=tx is not None, credits=int(u.dm_credits or 0))

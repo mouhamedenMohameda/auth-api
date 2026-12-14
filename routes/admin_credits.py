@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
+import dm_credits
 from credits_logic import topup_approve_extend_days_default
 from credits_wallet import utc_now
 from database import get_db
@@ -40,6 +41,10 @@ class ApproveBody(BaseModel):
         le=1_000_000_000_000,
         description="Ancienne forme : unités portefeuille brutes (éviter pour les nouvelles validations).",
     )
+    dm_credits: Optional[int] = Field(
+        default=None, gt=0, le=100_000,
+        description="Débloque-moi : nombre de crédits à accorder (recharge d'un pack).",
+    )
     extend_validity_days: Optional[int] = Field(default=None, ge=1, le=3650)
     admin_note: Optional[str] = Field(default=None, max_length=500)
 
@@ -49,11 +54,25 @@ class ApproveBody(BaseModel):
             self.supplier_cost_usd is not None,
             self.mru_credit is not None,
             self.credit_amount is not None,
+            self.dm_credits is not None,
         )
         if sum(1 for m in modes if m) != 1:
             raise ValueError(
-                "Indique soit supplier_cost_usd (coût API en USD avant marge), soit mru_credit (MRU à créditer au client), soit credit_amount (unités brut interne, déconseillé)."
+                "Indique soit dm_credits (crédits Débloque-moi), soit supplier_cost_usd (coût API en USD avant marge), soit mru_credit (MRU à créditer au client), soit credit_amount (unités brut interne, déconseillé)."
             )
+        return self
+
+
+class ManualDmCreditsBody(BaseModel):
+    """Ajustement manuel des crédits Débloque-moi (négatif pour retirer)."""
+
+    credits: int = Field(ge=-100_000, le=100_000)
+    admin_note: Optional[str] = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def non_zero(self):
+        if self.credits == 0:
+            raise ValueError("Le nombre de crédits ne peut pas être nul.")
         return self
 
 
@@ -185,6 +204,7 @@ def _admin_user_summary(u: User) -> dict:
         "balance_mru_approx": wallet_units_to_mru_display(u.credit_balance),
         "credits_expire_at": u.credits_expire_at.isoformat() if u.credits_expire_at else None,
         "created_at": u.created_at.isoformat() if u.created_at else None,
+        "dm_credits": int(u.dm_credits or 0),
     }
 
 
@@ -250,6 +270,7 @@ def admin_search_users(
                 "is_admin": bool(u.is_admin),
                 "credit_balance": u.credit_balance,
                 "balance_mru_approx": wallet_units_to_mru_display(u.credit_balance),
+                "dm_credits": int(u.dm_credits or 0),
             }
             for u in rows
         ]
@@ -282,6 +303,25 @@ def admin_grant_wallet_manual(
     return _grant_response_payload(usr, add_units=add_units, mru_nominal=mru_nominal)
 
 
+@router.post("/admin/users/{user_id}/grant-dm-credits")
+def admin_grant_dm_credits(
+    user_id: int,
+    body: ManualDmCreditsBody,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin_user),
+):
+    """Ajoute ou retire des crédits Débloque-moi (geste commercial, correction d'erreur…)."""
+    usr = db.get(User, user_id)
+    if not usr:
+        raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
+    try:
+        dm_credits.grant(db, usr.id, body.credits, "admin", note=body.admin_note)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    db.refresh(usr)
+    return {"ok": True, "user_id": usr.id, "dm_credits": int(usr.dm_credits)}
+
+
 @router.get("/admin/credit-topups")
 def list_topups(
     status: str = "pending",
@@ -308,6 +348,11 @@ def list_topups(
                 "credits_granted": gr,
                 "granted_mru_approx": wallet_units_to_mru_display(gr) if gr is not None else None,
                 "admin_note": r.admin_note,
+                "requested_pack_credits": r.requested_pack_credits,
+                "requested_pack_price_mru": (
+                    p.price_mru if (p := dm_credits.find_pack(r.requested_pack_credits)) else None
+                ),
+                "dm_credits_granted": r.dm_credits_granted,
             }
         )
     return {"requests": out}
@@ -347,10 +392,19 @@ def approve_topup(
     usr = db.get(User, row.user_id)
     if not usr:
         raise HTTPException(status_code=400, detail="Utilisateur introuvable.")
-    add_units, mru_nominal = _extend_validity_credit_user(usr, body)
+    if body.dm_credits is not None:
+        # Recharge Débloque-moi : crédits, pas de MRU ni de date de validité.
+        dm_credits.grant(
+            db, usr.id, body.dm_credits, "topup",
+            note=body.admin_note, external_ref=f"topup:{row.id}", commit=False,
+        )
+        add_units, mru_nominal = 0, 0.0
+        row.dm_credits_granted = body.dm_credits
+    else:
+        add_units, mru_nominal = _extend_validity_credit_user(usr, body)
+        row.credits_granted = add_units
 
     row.status = "approved"
-    row.credits_granted = add_units
     row.reviewed_at = utc_now()
     row.admin_note = body.admin_note
     db.add(usr)
@@ -366,7 +420,11 @@ def approve_topup(
         apply_first_paid_topup_bonus_if_needed(db, usr)
     except Exception:
         db.rollback()
-    return _grant_response_payload(usr, add_units=add_units, mru_nominal=mru_nominal)
+    db.refresh(usr)
+    payload = _grant_response_payload(usr, add_units=add_units, mru_nominal=mru_nominal)
+    payload["dm_credits"] = int(usr.dm_credits or 0)
+    payload["dm_credits_granted"] = row.dm_credits_granted
+    return payload
 
 
 @router.post("/admin/credit-topups/{request_id}/reject")

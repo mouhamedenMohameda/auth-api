@@ -25,6 +25,7 @@ from deps import auth_required
 from env_validation import validate_env
 from models import (  # noqa: F401 — charge les tables
     CreditTopUpRequest,
+    DmCreditTransaction,
     ReferralEvent,
     User,
     WalletTransaction,
@@ -33,6 +34,7 @@ from rate_limit import install_rate_limiter
 from routes import admin_credits, auth, credits, referrals as referrals_routes, s2s
 from schema_migrate import (
     ensure_credit_schema,
+    ensure_dm_credits_schema,
     ensure_free_hints_schema,
     ensure_profile_schema,
     ensure_referrals_schema,
@@ -57,6 +59,7 @@ async def lifespan(_: FastAPI):
     ensure_referrals_schema(engine)
     ensure_free_hints_schema(engine)
     ensure_profile_schema(engine)
+    ensure_dm_credits_schema(engine)
     try:
         sync_designated_admin()
     except Exception as e:

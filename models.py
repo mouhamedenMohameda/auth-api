@@ -90,6 +90,14 @@ class User(Base):
     # fois côté app, modifiable depuis le profil. NULL = pas encore choisie.
     bac_filiere: Mapped[Optional[str]] = mapped_column(String(4), nullable=True, default=None)
 
+    # ─── Crédits Débloque-moi ───────────────────────────────────────────────
+    # Solde propre à Débloque-moi, séparé du portefeuille MRU partagé (LectureAI…).
+    # 1 crédit = 1 correction ou 1 photo lue. Pas d'expiration. Mouvements
+    # tracés dans ``dm_credit_transactions`` (voir ``dm_credits.py``).
+    dm_credits: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0
+    )
+
     topup_requests: Mapped[list["CreditTopUpRequest"]] = relationship(
         "CreditTopUpRequest", back_populates="user", cascade="all, delete-orphan"
     )
@@ -108,6 +116,10 @@ class CreditTopUpRequest(Base):
         String(32), nullable=False, index=True, default="pending"
     )
     credits_granted: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Débloque-moi : pack demandé par l'élève (nombre de crédits) et crédits
+    # réellement accordés à la validation (NULL = recharge MRU classique).
+    requested_pack_credits: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    dm_credits_granted: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -176,6 +188,34 @@ class WalletTransaction(Base):
     external_ref: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
     # Métadonnée libre (ex: "ocr", "hint level 3", "topup #42 approved").
     note: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class DmCreditTransaction(Base):
+    """Journal des mouvements de crédits Débloque-moi (audit + remboursements).
+
+    ``kind`` : signup | consume | refund | topup | admin | referral | conversion.
+    ``delta`` est signé (négatif pour une consommation). Une consommation ne
+    peut être remboursée qu'une fois (``refunded``).
+    """
+
+    __tablename__ = "dm_credit_transactions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    delta: Mapped[int] = mapped_column(Integer, nullable=False)
+    balance_after: Mapped[int] = mapped_column(Integer, nullable=False)
+    app_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    external_ref: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
+    note: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
+    refunded: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=false(), default=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
