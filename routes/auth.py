@@ -1,10 +1,13 @@
+import logging
 import os
+import shutil
 from datetime import timedelta
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -16,7 +19,7 @@ from credits_wallet import as_utc_aware, utc_now, wallet_block_reason
 from admin_sync import apply_designated_admin, designated_admin_email_lower, email_matches_designated_admin
 from database import get_db
 from deps import auth_required, get_current_user_optional, require_user
-from models import User
+from models import CreditTopUpRequest, DmCreditTransaction, ReferralEvent, User, WalletTransaction
 from pricing import wallet_units_to_mru_display
 from phone_norm import normalize_nni, normalize_whatsapp
 from referrals import (
@@ -28,6 +31,10 @@ from rate_limit import limiter
 from security import create_access_token, hash_password, verify_password
 
 router = APIRouter(tags=["auth"])
+log = logging.getLogger(__name__)
+
+# Captures de paiement envoyées avec les demandes de recharge (cf. routes/credits.py).
+TOPUP_ROOT = Path(__file__).resolve().parent.parent / "data" / "topups"
 
 # Comptes perdus lors d’une perte de base : message de connexion explicite si l’e-mail n’existe plus en base.
 # Configurable via env var LEGACY_REREGISTER_EMAILS (séparés par virgule).
@@ -351,3 +358,56 @@ def change_password(
     u.must_change_password = False
     db.commit()
     return {"ok": True}
+
+
+class DeleteAccountBody(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+
+
+@router.post("/auth/me/delete")
+def delete_account(
+    body: DeleteAccountBody,
+    user: Optional[User] = Depends(require_user),
+    db: Session = Depends(get_db),
+):
+    """Suppression définitive du compte par l'élève (App Store 5.1.1(v), Play Store).
+
+    Confirmée par le mot de passe. Efface le compte et tout ce qui lui est rattaché :
+    demandes de recharge (et leurs captures), mouvements de crédits, événements de
+    parrainage. Les filleuls gardent leur compte (leur parrain passe à vide).
+    Le compte admin désigné ne peut pas être supprimé ici.
+    """
+    if user is None:
+        raise HTTPException(status_code=403, detail="Authentification désactivée.")
+    u = db.get(User, user.id)
+    if not u:
+        raise HTTPException(status_code=401, detail="Non authentifié.")
+    if not verify_password(body.password, u.password_hash):
+        raise HTTPException(status_code=400, detail="Mot de passe incorrect.")
+    if email_matches_designated_admin(u.email):
+        raise HTTPException(status_code=403, detail="Le compte administrateur ne peut pas être supprimé depuis l'app.")
+
+    uid = u.id
+    # SQLite n'applique pas les ON DELETE sans PRAGMA foreign_keys : on efface à la main.
+    db.execute(delete(CreditTopUpRequest).where(CreditTopUpRequest.user_id == uid))
+    db.execute(delete(DmCreditTransaction).where(DmCreditTransaction.user_id == uid))
+    db.execute(delete(WalletTransaction).where(WalletTransaction.user_id == uid))
+    db.execute(
+        delete(ReferralEvent).where(
+            or_(ReferralEvent.referrer_user_id == uid, ReferralEvent.referred_user_id == uid)
+        )
+    )
+    db.execute(update(User).where(User.referred_by_user_id == uid).values(referred_by_user_id=None))
+    db.execute(delete(User).where(User.id == uid))
+    db.commit()
+
+    # Après le commit : une capture orpheline vaut mieux qu'un compte à moitié effacé.
+    user_dir = TOPUP_ROOT / str(uid)
+    try:
+        if user_dir.is_dir():
+            shutil.rmtree(user_dir)
+    except OSError:
+        log.warning("Captures de recharge non effacées pour l'utilisateur %s", uid)
+
+    log.info("Compte %s supprimé par son titulaire", uid)
+    return {"ok": True, "message": "Ton compte a été supprimé."}
