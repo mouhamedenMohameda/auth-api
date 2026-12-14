@@ -76,9 +76,11 @@ def start_server() -> subprocess.Popen:
     if topups.is_dir():
         shutil.rmtree(topups)
 
-    venv_python = HERE / ".venv" / "bin" / "uvicorn"
+    # .venv local si présent, sinon l'interpréteur courant (CI : pip install sans venv).
+    venv_uvicorn = HERE / ".venv" / "bin" / "uvicorn"
+    launcher = [str(venv_uvicorn)] if venv_uvicorn.exists() else [sys.executable, "-m", "uvicorn"]
     proc = subprocess.Popen(
-        [str(venv_python), "main:app", "--host", "127.0.0.1", "--port", str(PORT)],
+        [*launcher, "main:app", "--host", "127.0.0.1", "--port", str(PORT)],
         env=env,
         cwd=str(HERE),
         stdout=subprocess.DEVNULL,
