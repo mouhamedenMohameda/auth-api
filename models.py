@@ -11,11 +11,13 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     ForeignKey,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     false,
     func,
@@ -221,4 +223,29 @@ class DmCreditTransaction(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class HistorySession(Base):
+    """Un exercice traité par l'élève (historique « Mes exercices »), partagé entre ses appareils.
+
+    ``data`` contient la session telle que le site et l'appli la manipulent (JSON :
+    énoncé, corrections rangées par question…). ``updated_at_ms`` est l'horodatage
+    client (ms) : la version la plus récente gagne. Une session supprimée reste
+    en « pierre tombale » (``deleted=True``, ``data=None``) pour qu'un appareil
+    resté hors ligne ne la fasse pas réapparaître.
+    """
+
+    __tablename__ = "history_sessions"
+    __table_args__ = (UniqueConstraint("user_id", "session_id", name="uq_history_user_session"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True, nullable=False)
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    data: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    updated_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    server_updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )

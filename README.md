@@ -51,6 +51,19 @@ Docs interactives : http://localhost:8000/docs
 
 Code public + stats du compte courant.
 
+### 📚 Historique des exercices (`/api/history/...`)
+
+Le même historique « Mes exercices » sur le site et dans l'appli, lié au compte (JWT).
+
+| Endpoint | Description |
+|---|---|
+| `GET    /api/history/sessions` | Les 50 sessions les plus récentes |
+| `PUT    /api/history/sessions/{id}` | Crée ou met à jour une session (la plus récente gagne) |
+| `DELETE /api/history/sessions/{id}` | Supprime une session sur tous les appareils |
+| `POST   /api/history/sessions/import` | Envoie l'historique local d'un appareil, renvoie la liste fusionnée |
+
+Table `history_sessions`, créée au démarrage par `create_all` (aucune migration à lancer).
+
 ### 🔌 Server-to-server (`/s2s/wallet/...`) — pour les apps consommatrices
 
 **Authentification** : header `X-Api-Key: <secret>` (clé dédiée par app, définie dans `S2S_API_KEYS`).

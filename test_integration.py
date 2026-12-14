@@ -76,9 +76,11 @@ def start_server() -> subprocess.Popen:
     if topups.is_dir():
         shutil.rmtree(topups)
 
-    venv_python = HERE / ".venv" / "bin" / "uvicorn"
+    # .venv local si présent, sinon l'interpréteur courant (CI : pip install sans venv).
+    venv_uvicorn = HERE / ".venv" / "bin" / "uvicorn"
+    launcher = [str(venv_uvicorn)] if venv_uvicorn.exists() else [sys.executable, "-m", "uvicorn"]
     proc = subprocess.Popen(
-        [str(venv_python), "main:app", "--host", "127.0.0.1", "--port", str(PORT)],
+        [*launcher, "main:app", "--host", "127.0.0.1", "--port", str(PORT)],
         env=env,
         cwd=str(HERE),
         stdout=subprocess.DEVNULL,
@@ -544,6 +546,121 @@ def test_admin_created_accounts(state: dict) -> None:
     r = get("/api/admin/users?q=4123", headers=adm)
     log_test("Recherche admin par numéro", r.status_code == 200 and any(u["id"] == uid for u in r.json().get("users", [])), r.text[:120])
 
+def put(path: str, *, json_body=None, headers=None) -> httpx.Response:
+    return httpx.put(f"{BASE}{path}", json=json_body, headers=headers, timeout=10.0)
+
+
+def delete(path: str, *, headers=None) -> httpx.Response:
+    return httpx.delete(f"{BASE}{path}", headers=headers, timeout=10.0)
+
+
+def _hist(sid: str, updated: int, exercise: str = "Ex") -> dict:
+    return {
+        "id": sid,
+        "createdAt": 1_000,
+        "updatedAt": updated,
+        "mode": "correct",
+        "subjectId": "math",
+        "chapterId": "autre",
+        "exercise": exercise,
+        "focusQuestion": "",
+        "treatAll": True,
+        "groups": [{"focusKey": "__all__", "focusLabel": "Cet exercice", "hints": [{"level": 4, "text": "x = 2"}]}],
+    }
+
+
+def test_history(state: dict) -> None:
+    section("Historique des exercices partagé entre appareils")
+    a = auth_header(state["tokenA"])
+    b = auth_header(state["tokenB"])
+
+    r = get("/api/history/sessions")
+    log_test("Historique sans connexion → 401", r.status_code == 401, r.text[:120])
+
+    r = get("/api/history/sessions", headers=a)
+    log_test("Historique vide au départ", r.status_code == 200 and r.json() == {"sessions": []}, r.text[:120])
+
+    # « Téléphone » : enregistre une session.
+    r = put("/api/history/sessions/s1", json_body=_hist("s1", 2_000, "Énoncé téléphone"), headers=a)
+    log_test("PUT session (téléphone)", r.status_code == 200 and r.json()["applied"] is True, r.text[:120])
+
+    # « PC » : la voit.
+    r = get("/api/history/sessions", headers=a)
+    ok = r.status_code == 200 and [s["id"] for s in r.json()["sessions"]] == ["s1"]
+    log_test("Le PC voit la session du téléphone", ok and r.json()["sessions"][0]["exercise"] == "Énoncé téléphone", r.text[:160])
+
+    # Un autre compte ne la voit pas.
+    r = get("/api/history/sessions", headers=b)
+    log_test("Un autre compte ne voit pas l'historique", r.status_code == 200 and r.json()["sessions"] == [], r.text[:120])
+
+    # Version plus ancienne refusée, plus récente acceptée.
+    r = put("/api/history/sessions/s1", json_body=_hist("s1", 1_500, "vieux"), headers=a)
+    log_test("Version plus ancienne ignorée", r.status_code == 200 and r.json()["applied"] is False, r.text[:120])
+    r = put("/api/history/sessions/s1", json_body=_hist("s1", 3_000, "modifié sur le PC"), headers=a)
+    log_test("Version plus récente enregistrée", r.status_code == 200 and r.json()["applied"] is True, r.text[:120])
+
+    # Identifiant incohérent / session invalide.
+    r = put("/api/history/sessions/autre", json_body=_hist("s1", 4_000), headers=a)
+    log_test("Identifiant incohérent → 422", r.status_code == 422, r.text[:120])
+    r = put("/api/history/sessions/s9", json_body={"id": "s9"}, headers=a)
+    log_test("Session sans énoncé → 422", r.status_code == 422, r.text[:120])
+    big = _hist("s8", 5_000, "x" * (300 * 1024))
+    r = put("/api/history/sessions/s8", json_body=big, headers=a)
+    log_test("Session trop grosse → 422", r.status_code == 422, r.text[:120])
+
+    # Import de l'historique local d'un appareil (migration).
+    r = post(
+        "/api/history/sessions/import",
+        json_body={"sessions": [_hist("s1", 2_500, "copie locale ancienne"), _hist("s2", 2_200, "PC local"), {"bad": 1}]},
+        headers=a,
+    )
+    ok = r.status_code == 200
+    j = r.json() if ok else {}
+    log_test(
+        "Import local fusionné (plus récent gardé, invalide ignoré)",
+        ok
+        and j.get("imported") == 1
+        and j.get("skipped") == 1
+        and [s["id"] for s in j["sessions"]] == ["s1", "s2"]
+        and j["sessions"][0]["exercise"] == "modifié sur le PC",
+        r.text[:200],
+    )
+
+    # Suppression : partout, et pas de retour par un appareil resté hors ligne.
+    r = delete("/api/history/sessions/s2", headers=a)
+    log_test("DELETE session", r.status_code == 200, r.text[:120])
+    r = put("/api/history/sessions/s2", json_body=_hist("s2", 9_000), headers=a)
+    log_test("Session supprimée ne revient pas", r.status_code == 200 and r.json()["applied"] is False, r.text[:120])
+    r = post("/api/history/sessions/import", json_body={"sessions": [_hist("s2", 9_500)]}, headers=a)
+    log_test("…ni par un import", r.status_code == 200 and [s["id"] for s in r.json()["sessions"]] == ["s1"], r.text[:160])
+
+    # Plafond de 50 sessions : les plus anciennes sortent.
+    many = [_hist(f"m{i}", 10_000 + i) for i in range(55)]
+    r = post("/api/history/sessions/import", json_body={"sessions": many}, headers=a)
+    ids = [s["id"] for s in r.json()["sessions"]] if r.status_code == 200 else []
+    log_test("Plafond de 50 sessions", len(ids) == 50 and ids[0] == "m54" and "s1" not in ids and "m4" not in ids, f"{len(ids)} {ids[:3]}")
+
+    # Suppression de compte : l'historique part avec.
+    r = post(
+        "/api/auth/register",
+        json_body={"email": "hist.delete@radar-mr.com", "password": "motdepasseTest123", "nni": "5550001112", "whatsapp": "+22245000111"},
+    )
+    if r.status_code != 200:
+        log_test("Compte pour suppression", False, r.text[:120])
+        return
+    c = auth_header(r.json()["access_token"])
+    put("/api/history/sessions/c1", json_body=_hist("c1", 2_000), headers=c)
+    r = post("/api/auth/me/delete", json_body={"password": "motdepasseTest123"}, headers=c)
+    sys.path.insert(0, str(HERE))
+    os.environ["DATABASE_URL"] = env["DATABASE_URL"]
+    from database import SessionLocal  # type: ignore
+    from models import HistorySession  # type: ignore
+
+    with SessionLocal() as db:
+        left = db.query(HistorySession).filter(HistorySession.session_id == "c1").count()
+    log_test("Suppression du compte efface son historique", r.status_code == 200 and left == 0, f"HTTP {r.status_code}, {left} restante(s)")
+
+
 # ─── Main ────────────────────────────────────────────────────────────────────
 def main():
     print(f"{BOLD}Lancement du serveur de test sur {BASE}...{RESET}")
@@ -559,6 +676,7 @@ def main():
         test_s2s(state)
         test_dm_credits(state)
         test_admin_created_accounts(state)
+        test_history(state)
     finally:
         stop_server(proc)
 
