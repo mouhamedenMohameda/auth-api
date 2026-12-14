@@ -160,3 +160,9 @@ api.rim.dev {
 EOF
 systemctl reload caddy
 ```
+
+## Sauvegardes
+
+- `scripts/backup.sh` / `scripts/restore.sh` : copie locale avant chaque déploiement.
+- `scripts/offsite-backup.sh` : copie quotidienne chiffrée envoyée hors du serveur
+  (timer systemd). Installation et restauration : [docs/BACKUP-OFFSITE.md](docs/BACKUP-OFFSITE.md).

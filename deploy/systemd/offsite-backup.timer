@@ -1,0 +1,12 @@
+[Unit]
+Description=Lance offsite-backup.service chaque nuit
+
+[Timer]
+# Heure du serveur. Persistent=true : si le serveur était éteint à l'heure
+# prévue, la sauvegarde part au redémarrage.
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

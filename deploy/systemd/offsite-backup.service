@@ -1,0 +1,12 @@
+[Unit]
+Description=Sauvegarde quotidienne hors serveur (Débloque-moi : base auth-api + corrigés)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# La config est lue par le script lui-même dans /etc/offsite-backup.env
+ExecStart=/bin/bash /opt/auth-api/scripts/offsite-backup.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=1h
