@@ -26,12 +26,13 @@ from env_validation import validate_env
 from models import (  # noqa: F401 — charge les tables
     CreditTopUpRequest,
     DmCreditTransaction,
+    HistorySession,
     ReferralEvent,
     User,
     WalletTransaction,
 )
 from rate_limit import install_rate_limiter
-from routes import admin_credits, admin_users, auth, credits, referrals as referrals_routes, s2s
+from routes import admin_credits, admin_users, auth, credits, history, referrals as referrals_routes, s2s
 from schema_migrate import (
     ensure_credit_schema,
     ensure_dm_credits_schema,
@@ -93,6 +94,7 @@ app.include_router(credits.router, prefix="/api")
 app.include_router(admin_credits.router, prefix="/api")
 app.include_router(admin_users.router, prefix="/api")
 app.include_router(referrals_routes.router, prefix="/api")
+app.include_router(history.router, prefix="/api")
 app.include_router(s2s.router, prefix="/s2s")
 
 

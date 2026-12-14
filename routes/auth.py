@@ -19,7 +19,14 @@ from credits_wallet import as_utc_aware, utc_now, wallet_block_reason
 from admin_sync import apply_designated_admin, designated_admin_email_lower, email_matches_designated_admin
 from database import get_db
 from deps import auth_required, get_current_user_optional, require_user
-from models import CreditTopUpRequest, DmCreditTransaction, ReferralEvent, User, WalletTransaction
+from models import (
+    CreditTopUpRequest,
+    DmCreditTransaction,
+    HistorySession,
+    ReferralEvent,
+    User,
+    WalletTransaction,
+)
 from pricing import wallet_units_to_mru_display
 from phone_norm import normalize_nni, normalize_whatsapp
 from referrals import (
@@ -374,7 +381,7 @@ def delete_account(
 
     Confirmée par le mot de passe. Efface le compte et tout ce qui lui est rattaché :
     demandes de recharge (et leurs captures), mouvements de crédits, événements de
-    parrainage. Les filleuls gardent leur compte (leur parrain passe à vide).
+    parrainage, historique des exercices. Les filleuls gardent leur compte (leur parrain passe à vide).
     Le compte admin désigné ne peut pas être supprimé ici.
     """
     if user is None:
@@ -392,6 +399,7 @@ def delete_account(
     db.execute(delete(CreditTopUpRequest).where(CreditTopUpRequest.user_id == uid))
     db.execute(delete(DmCreditTransaction).where(DmCreditTransaction.user_id == uid))
     db.execute(delete(WalletTransaction).where(WalletTransaction.user_id == uid))
+    db.execute(delete(HistorySession).where(HistorySession.user_id == uid))
     db.execute(
         delete(ReferralEvent).where(
             or_(ReferralEvent.referrer_user_id == uid, ReferralEvent.referred_user_id == uid)
