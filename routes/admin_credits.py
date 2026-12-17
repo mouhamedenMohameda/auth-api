@@ -17,6 +17,7 @@ from database import get_db
 from deps import require_admin_user
 from referrals import apply_first_paid_topup_bonus_if_needed
 from models import CreditTopUpRequest, User
+from phone_norm import phone_search_digits
 from pricing import (
     MRU_PER_USD,
     MARGIN_MULTIPLIER,
@@ -225,12 +226,15 @@ def admin_list_users(
 
     filters = []
     if len(needle) >= 2:
-        filters.append(
-            or_(
-                func.instr(func.lower(User.email), needle) > 0,
-                func.instr(User.whatsapp_phone, needle) > 0,
-            )
-        )
+        conds = [
+            func.instr(func.lower(User.email), needle) > 0,
+            func.instr(User.whatsapp_phone, needle) > 0,
+        ]
+        # « +222 41 23 45 67 », « 0022241… » ou chiffres arabes : on cherche les chiffres seuls.
+        phone_digits = phone_search_digits(needle)
+        if phone_digits and phone_digits != needle:
+            conds.append(func.instr(User.whatsapp_phone, phone_digits) > 0)
+        filters.append(or_(*conds))
 
     count_stmt = select(func.count(User.id))
     if filters:

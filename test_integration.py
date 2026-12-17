@@ -546,6 +546,48 @@ def test_admin_created_accounts(state: dict) -> None:
     r = get("/api/admin/users?q=4123", headers=adm)
     log_test("Recherche admin par numéro", r.status_code == 200 and any(u["id"] == uid for u in r.json().get("users", [])), r.text[:120])
 
+
+def test_phone_formats(state: dict) -> None:
+    section("Numéro WhatsApp : +222, 00222, chiffres arabes…")
+    adm = auth_header(state["tokenA"])
+    r = post("/api/admin/users", json_body={"whatsapp": "+222 43 21 87 65"}, headers=adm)
+    j = r.json() if r.status_code == 200 else {}
+    log_test("Création avec +222 → forme enregistrée +222XXXXXXXX", j.get("login") == "+22243218765", r.text[:160])
+    temp = j.get("temp_password", "")
+    for ident in ["43218765", "+22243218765", "+222 43 21 87 65", "00222 43 21 87 65", "222-43-21-87-65", "+222 0 43218765", "٤٣٢١٨٧٦٥"]:
+        r = post("/api/auth/login", json_body={"email": ident, "password": temp})
+        log_test(f"Connexion avec « {ident} »", r.status_code == 200, f"status={r.status_code} {r.text[:100]}")
+    for dup in ["0022243218765", "٤٣٢١٨٧٦٥", "222 43 21 87 65"]:
+        r = post("/api/admin/users", json_body={"whatsapp": dup}, headers=adm)
+        log_test(f"Doublon « {dup} » → 409", r.status_code == 409, f"status={r.status_code}")
+
+    r = post("/api/admin/users", json_body={"whatsapp": "22234567"}, headers=adm)
+    j = r.json() if r.status_code == 200 else {}
+    log_test("Numéro local qui commence par 222 accepté", j.get("login") == "+22222234567", r.text[:160])
+    r = post("/api/auth/login", json_body={"email": "+222 22 23 45 67", "password": j.get("temp_password", "")})
+    log_test("Connexion avec +222 devant ce numéro", r.status_code == 200, f"status={r.status_code}")
+
+    r = get("/api/admin/users?q=%2B222%2043%2021", headers=adm)
+    log_test("Recherche admin « +222 43 21 »", r.status_code == 200 and any(u.get("whatsapp_phone") == "+22243218765" for u in r.json().get("users", [])), r.text[:120])
+
+    # Compte enregistré avant ce changement sous l'ancienne forme « +0022245671234 » :
+    # aucun numéro n'est réécrit en base, et l'élève se connecte toujours.
+    sys.path.insert(0, str(HERE))
+    os.environ["DATABASE_URL"] = env["DATABASE_URL"]
+    from database import SessionLocal  # type: ignore
+    from models import User  # type: ignore
+    from security import hash_password  # type: ignore
+
+    with SessionLocal() as db:
+        db.add(User(email="ancien.format@wa.radar-mr.com", password_hash=hash_password("ancienMdp123"),
+                    nni="WA0022245671234", whatsapp_phone="+0022245671234"))
+        db.commit()
+    r = post("/api/auth/login", json_body={"email": "0022245671234", "password": "ancienMdp123"})
+    log_test("Ancien compte « +00222… » : connexion inchangée", r.status_code == 200, f"status={r.status_code} {r.text[:100]}")
+    with SessionLocal() as db:
+        stored = db.query(User).filter(User.email == "ancien.format@wa.radar-mr.com").one().whatsapp_phone
+    log_test("Numéro en base non modifié", stored == "+0022245671234", stored)
+
 def put(path: str, *, json_body=None, headers=None) -> httpx.Response:
     return httpx.put(f"{BASE}{path}", json=json_body, headers=headers, timeout=10.0)
 
@@ -676,6 +718,7 @@ def main():
         test_s2s(state)
         test_dm_credits(state)
         test_admin_created_accounts(state)
+        test_phone_formats(state)
         test_history(state)
     finally:
         stop_server(proc)

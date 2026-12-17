@@ -28,7 +28,7 @@ from models import (
     WalletTransaction,
 )
 from pricing import wallet_units_to_mru_display
-from phone_norm import normalize_nni, normalize_whatsapp
+from phone_norm import normalize_nni, normalize_whatsapp, whatsapp_lookup_candidates
 from referrals import (
     attach_referrer_and_apply_signup_bonus,
     generate_unique_code,
@@ -146,8 +146,26 @@ class ResetBody(BaseModel):
 
     @field_validator("whatsapp", mode="before")
     @classmethod
-    def wa_norm(cls, v: str) -> str:
-        return normalize_whatsapp(str(v).strip())
+    def wa_check(cls, v: str) -> str:
+        # Saisie gardée telle quelle : la route cherche le compte sous toutes ses formes.
+        raw = str(v or "").strip()
+        whatsapp_lookup_candidates(raw)
+        return raw
+
+
+def _find_by_whatsapp(db: Session, raw: str, *extra) -> Optional[User]:
+    """Compte dont le numéro correspond à la saisie, quel que soit son format
+    (8 chiffres, +222, 00222…). La forme canonique passe avant l'ancienne."""
+    try:
+        cands = whatsapp_lookup_candidates(raw)
+    except ValueError:
+        return None
+    rows = db.execute(select(User).where(User.whatsapp_phone.in_(cands), *extra)).scalars().all()
+    by_phone = {u.whatsapp_phone: u for u in rows}
+    for c in cands:
+        if c in by_phone:
+            return by_phone[c]
+    return None
 
 
 @router.get("/auth/config")
@@ -225,11 +243,7 @@ def login(request: Request, body: LoginBody, db: Session = Depends(get_db)):
         user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
     else:
         email = ""
-        try:
-            phone = normalize_whatsapp(ident)
-        except ValueError:
-            raise HTTPException(status_code=401, detail="Numéro ou mot de passe incorrect.") from None
-        user = db.execute(select(User).where(User.whatsapp_phone == phone)).scalar_one_or_none()
+        user = _find_by_whatsapp(db, ident)
         if user is None or not verify_password(body.password, user.password_hash):
             raise HTTPException(status_code=401, detail="Numéro ou mot de passe incorrect.")
     if user and verify_password(body.password, user.password_hash):
@@ -328,13 +342,7 @@ def reset_password(request: Request, body: ResetBody, db: Session = Depends(get_
     if not auth_required() or not self_password_reset_enabled():
         raise HTTPException(status_code=403, detail="Réinitialisation indisponible : contacte-nous sur WhatsApp.")
     email = body.email.strip().lower()
-    user = db.execute(
-        select(User).where(
-            User.email == email,
-            User.nni == body.nni,
-            User.whatsapp_phone == body.whatsapp,
-        )
-    ).scalar_one_or_none()
+    user = _find_by_whatsapp(db, body.whatsapp, User.email == email, User.nni == body.nni)
     if not user:
         raise HTTPException(
             status_code=400,

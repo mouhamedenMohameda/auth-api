@@ -20,7 +20,7 @@ import dm_credits
 from database import get_db
 from deps import require_admin_user
 from models import User
-from phone_norm import normalize_nni, normalize_whatsapp
+from phone_norm import normalize_nni, normalize_whatsapp, whatsapp_lookup_candidates
 from referrals import generate_unique_code
 from security import hash_password
 
@@ -43,8 +43,12 @@ class CreateUserBody(BaseModel):
 
     @field_validator("whatsapp", mode="before")
     @classmethod
-    def wa_norm(cls, v: str) -> str:
-        return normalize_whatsapp(str(v).strip())
+    def wa_check(cls, v: str) -> str:
+        # On garde la saisie : la route en tire la forme canonique (enregistrée)
+        # et les anciennes formes possibles (contrôle des doublons).
+        raw = str(v or "").strip()
+        normalize_whatsapp(raw)
+        return raw
 
     @field_validator("nni", mode="before")
     @classmethod
@@ -70,16 +74,21 @@ def admin_create_user(
     _: User = Depends(require_admin_user),
 ):
     """Crée un compte élève. Identifiant de connexion : le numéro WhatsApp."""
-    digits = body.whatsapp.lstrip("+")
+    whatsapp = normalize_whatsapp(body.whatsapp)
+    digits = whatsapp.lstrip("+")
     # E-mail et NNI sont uniques et obligatoires en base : valeurs techniques si absents.
     email = (body.email or f"{digits}@wa.radar-mr.com").strip().lower()
     nni = body.nni or f"WA{digits}"
 
     clash = db.execute(
         select(User).where(
-            or_(User.whatsapp_phone == body.whatsapp, User.email == email, User.nni == nni)
+            or_(
+                User.whatsapp_phone.in_(whatsapp_lookup_candidates(body.whatsapp)),
+                User.email == email,
+                User.nni == nni,
+            )
         )
-    ).scalar_one_or_none()
+    ).scalars().first()
     if clash is not None:
         raise HTTPException(
             status_code=409,
@@ -91,7 +100,7 @@ def admin_create_user(
         email=email,
         password_hash=hash_password(password),
         nni=nni,
-        whatsapp_phone=body.whatsapp,
+        whatsapp_phone=whatsapp,
         credit_balance=0,
         free_hints_remaining=0,
         free_hints_expires_at=None,
