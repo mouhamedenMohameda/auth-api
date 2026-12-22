@@ -121,7 +121,8 @@ cp /chemin/lecturai.db ./data/auth-api.db
 
 - **JWT** : HS256, secret 32+ chars, expire en 14 jours.
 - **Bcrypt** pour les mots de passe (passlib).
-- **Rate-limiting** sur `/auth/register` et `/auth/login` (slowapi).
+- **Rate-limiting** (slowapi) : 120 appels/minute et par route (`RATE_LIMIT_DEFAULT`), comptés par élève connecté, sinon par IP.
+  Le site transmet l'IP de l'élève à la connexion (`X-Client-Ip` + sa clé S2S). `/s2s/*` avec une clé valide n'est pas limité.
 - **Clés S2S** : 16+ chars, stockées en env, jamais loggées.
 - **Row-locking** sur tous les débits/crédits pour éviter les races.
 

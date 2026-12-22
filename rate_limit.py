@@ -7,6 +7,8 @@ on expose un limiter no-op pour éviter de casser l'app.
 
 from __future__ import annotations
 
+import hmac
+import ipaddress
 import logging
 import os
 
@@ -49,22 +51,50 @@ except Exception:  # pragma: no cover — environnement sans slowapi
         return "anonymous"
 
 
+def _trusted_app(request) -> bool:
+    """Le serveur d'une de nos apps (Débloque-moi…), reconnu à sa clé S2S."""
+    from routes.s2s import _load_s2s_keys
+
+    given = (request.headers.get("x-api-key") or "").strip().encode()
+    return bool(given) and any(hmac.compare_digest(given, k.encode()) for k in _load_s2s_keys())
+
+
 def _identifier(request) -> str:
-    """Identifie le client : user id si JWT, sinon IP."""
-    user = getattr(request.state, "user", None)
-    if user is not None:
+    """Qui compte dans la limite : l'élève connecté, sinon son adresse IP.
+
+    Le site appelle auth-api depuis son propre serveur : sans cela, tous ses
+    élèves partageraient une seule limite. Le jeton est vérifié (signature et
+    date), un faux jeton retombe donc sur l'IP. Avant la connexion, le site
+    transmet l'IP de l'élève (``X-Client-Ip``), crue seulement avec sa clé S2S.
+    """
+    from security import decode_token
+
+    auth = request.headers.get("authorization") or ""
+    if auth.startswith("Bearer "):
         try:
-            return f"user:{user.id}"
+            sub = (decode_token(auth[7:].strip()) or {}).get("sub")
         except Exception:
+            sub = None
+        if sub:
+            return f"user:{sub}"
+    forwarded = (request.headers.get("x-client-ip") or "").strip()
+    if forwarded and _trusted_app(request):
+        try:
+            return f"ip:{ipaddress.ip_address(forwarded)}"
+        except ValueError:
             pass
     return f"ip:{get_remote_address(request)}"
+
+
+def _default_limit() -> str:
+    # Lu à chaque appel : le fichier .env est chargé après l'import de ce module.
+    return os.getenv("RATE_LIMIT_DEFAULT", "").strip() or "120/minute"
 
 
 def _build_limiter():
     if not SLOWAPI_AVAILABLE:
         return _NoopLimiter()
-    default = os.getenv("RATE_LIMIT_DEFAULT", "120/minute")
-    return Limiter(key_func=_identifier, default_limits=[default], headers_enabled=True)
+    return Limiter(key_func=_identifier, default_limits=[_default_limit], headers_enabled=True)
 
 
 limiter = _build_limiter()
@@ -78,7 +108,16 @@ def install_rate_limiter(app) -> None:
         )
         return
     app.state.limiter = limiter
-    app.add_middleware(SlowAPIMiddleware)
+
+    class _Middleware(SlowAPIMiddleware):
+        async def dispatch(self, request, call_next):
+            # Débits et remboursements demandés par nos serveurs, pour tous les
+            # élèves à la fois : pas de limite. Une mauvaise clé reste limitée.
+            if request.url.path.startswith("/s2s/") and _trusted_app(request):
+                return await call_next(request)
+            return await super().dispatch(request, call_next)
+
+    app.add_middleware(_Middleware)
 
     from fastapi import Request
     from fastapi.responses import JSONResponse
