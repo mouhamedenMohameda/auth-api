@@ -1,0 +1,10 @@
+[Unit]
+Description=BacUp : controle des services et alerte de l'admin
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/auth-api
+ExecStart=/opt/auth-api/.venv/bin/python /opt/auth-api/surveillance.py
+TimeoutStartSec=50

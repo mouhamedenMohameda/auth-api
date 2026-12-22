@@ -249,3 +249,44 @@ class HistorySession(Base):
     server_updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class ServiceCheck(Base):
+    """Dernier état connu d'un service surveillé (voir ``surveillance.py``)."""
+
+    __tablename__ = "service_checks"
+
+    name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    # Contrôles ratés d'affilée : l'alerte part au troisième, pas à la première micro-coupure.
+    failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    first_failure_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ServiceIncident(Base):
+    """Panne constatée : ``ended_at`` NULL = toujours en cours."""
+
+    __tablename__ = "service_incidents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    detail: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Notification envoyée ? Sinon le contrôle suivant réessaie.
+    start_notified: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), default=False)
+    end_notified: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), default=False)
+
+
+class AdminPushToken(Base):
+    """Téléphone de l'admin qui reçoit les alertes (jeton Expo)."""
+
+    __tablename__ = "admin_push_tokens"
+
+    token: Mapped[str] = mapped_column(String(200), primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )

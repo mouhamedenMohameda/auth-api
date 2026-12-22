@@ -1,0 +1,10 @@
+[Unit]
+Description=BacUp : controle des services chaque minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

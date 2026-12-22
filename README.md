@@ -117,6 +117,20 @@ cp /chemin/lecturai.db ./data/auth-api.db
 #    transcription.
 ```
 
+## Surveillance et alertes de l'admin
+
+`surveillance.py` contrôle chaque minute le site, l'IA, le serveur de comptes et rag-service. Après trois échecs
+d'affilée, l'admin reçoit une notification sur le téléphone où il a activé les alertes (appli, Espace admin), puis une
+autre au retour. Les pannes des 90 derniers jours restent visibles dans l'espace admin.
+
+```bash
+bash /opt/auth-api/scripts/install_surveillance.sh      # une seule fois, en root
+/opt/auth-api/.venv/bin/python surveillance.py --test   # notification d'essai
+```
+
+Adresses contrôlées, si elles changent : `WATCH_SITE_URL`, `WATCH_AUTH_URL`, `WATCH_RAG_URL` dans `.env`.
+Déployer d'abord le site : sans `/api/sante`, il serait déclaré en panne.
+
 ## Sécurité
 
 - **JWT** : HS256, secret 32+ chars, expire en 14 jours.
