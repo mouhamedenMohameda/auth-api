@@ -117,6 +117,28 @@ cp /chemin/lecturai.db ./data/auth-api.db
 #    transcription.
 ```
 
+## Inscription par l'élève (WhatsApp)
+
+L'élève choisit son mot de passe, puis envoie un message déjà écrit (avec un code) à notre numéro WhatsApp. Meta le
+transmet à `POST /api/whatsapp/webhook`, et le compte s'ouvre si le code correspond au numéro qui l'envoie. Aucun
+message n'est envoyé à l'élève, donc rien à payer. Détails et protections : `signup.py`.
+
+```ini
+SIGNUP_MODE=beta                 # off (défaut) | beta (avec le code) | on (tout le monde)
+SIGNUP_BETA_CODE=...             # site : /register?beta=CODE ; appli : debloquemoi://register?beta=CODE
+SIGNUP_CREDITS=5                 # une seule fois par numéro
+SIGNUP_DAILY_GIFTS=200           # comptes recevant des crédits par jour ; au-delà, compte sans crédits
+WHATSAPP_SIGNUP_NUMBER=222...    # numéro WhatsApp Cloud API
+WHATSAPP_PHONE_NUMBER_ID=...     # Meta > WhatsApp > Configuration de l'API
+WHATSAPP_APP_SECRET=...          # Meta > Paramètres de l'app > Général > Clé secrète
+WHATSAPP_VERIFY_TOKEN=...        # à inventer, puis recopier dans Meta
+PUBLIC_REGISTRATION=false        # ferme l'ancienne inscription, qui ne vérifie pas le numéro
+```
+
+Chez Meta (developers.facebook.com), app de type Business avec le produit WhatsApp : adresse de rappel
+`https://api.radar-mr.com/api/whatsapp/webhook`, le même jeton de vérification, et le champ `messages` coché. Tant
+qu'une de ces valeurs manque, l'inscription reste fermée et l'élève voit la demande de compte habituelle.
+
 ## Surveillance et alertes de l'admin
 
 `surveillance.py` contrôle chaque minute le site, l'IA, le serveur de comptes et rag-service. Après trois échecs

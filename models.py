@@ -290,3 +290,36 @@ class AdminPushToken(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+class SignupRequest(Base):
+    """Inscription en attente du message WhatsApp de l'élève (voir ``signup.py``)."""
+
+    __tablename__ = "signup_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # Empreinte du secret gardé par le téléphone de l'élève pour suivre SA demande.
+    secret_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    code: Mapped[str] = mapped_column(String(6), nullable=False)
+    whatsapp_phone: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    bac_filiere: Mapped[Optional[str]] = mapped_column(String(4), nullable=True)
+    # pending | confirmed | exists (numéro déjà inscrit) | blocked (trop de codes faux) | done (connexion donnée)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    wrong_codes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Le bon code est arrivé, mais WhatsApp n'a pas donné le numéro (nom d'utilisateur).
+    number_hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), default=False)
+    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    credits: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class SignupGift(Base):
+    """Numéros ayant déjà reçu les crédits de bienvenue : supprimer son compte et se
+    réinscrire n'en redonne pas. Empreinte seulement, jamais le numéro."""
+
+    __tablename__ = "signup_gifts"
+
+    phone_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
