@@ -23,3 +23,7 @@ jobs:
           # pour passer la validation d'env au démarrage.
           OPENAI_API_KEY: ci-dummy-key
           GROQ_API_KEY: ci-dummy-key
+      - name: Surveillance et alertes admin
+        run: python test_surveillance.py
+      - name: Inscription par WhatsApp
+        run: python test_signup.py

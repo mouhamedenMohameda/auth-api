@@ -26,6 +26,9 @@ class _NoopLimiter:
 
         return _decorator
 
+    def exempt(self, func):
+        return func
+
     def _warn_once(self) -> None:
         if not self._warned:
             logger.warning(
