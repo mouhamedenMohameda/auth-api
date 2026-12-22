@@ -746,6 +746,33 @@ def test_rate_limit(state):
     log_test("Faux jetons : limités par IP", codes[-1] == 429, str(set(codes)))
 
 
+def test_burst(state):
+    section("Pic : 100 élèves en même temps")
+    import asyncio
+
+    # Avec la réserve de 15 connexions, le serveur se bloquait 30 secondes : des
+    # demandes gardaient leur connexion en attendant un fil, et tous les fils
+    # attendaient une connexion.
+    heads = [auth_header(state["tokenA"]), auth_header(state["tokenB"])]
+
+    async def ask(client, i):
+        h = heads[i % 2]
+        if i % 4 < 2:
+            return (await client.get(f"{BASE}/api/credits/me", headers=h)).status_code
+        sid = f"pic{i}"
+        body = _hist(sid, int(time.time() * 1000), "Énoncé " * 400)
+        return (await client.put(f"{BASE}/api/history/sessions/{sid}", json=body, headers=h)).status_code
+
+    async def everyone():
+        limits = httpx.Limits(max_connections=100)
+        async with httpx.AsyncClient(limits=limits, timeout=20.0) as client:
+            return await asyncio.gather(*[ask(client, i) for i in range(300)], return_exceptions=True)
+
+    t = time.time()
+    codes = {c if isinstance(c, int) else type(c).__name__ for c in asyncio.run(everyone())}
+    log_test("Toutes répondent, sans blocage", codes == {200}, f"{codes} en {time.time() - t:.1f} s")
+
+
 # ─── Main ────────────────────────────────────────────────────────────────────
 def main():
     print(f"{BOLD}Lancement du serveur de test sur {BASE}...{RESET}")
@@ -763,6 +790,7 @@ def main():
         test_admin_created_accounts(state)
         test_phone_formats(state)
         test_history(state)
+        test_burst(state)
         test_rate_limit(state)
     finally:
         stop_server(proc)
