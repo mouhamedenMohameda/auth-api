@@ -6,6 +6,7 @@ exercices faits sur le téléphone. Les clients gardent désormais une copie
 locale (affichage immédiat, hors ligne) et la synchronisent ici.
 
 - ``GET    /api/history/sessions``          : les sessions du compte, plus récentes d'abord
+  (avec un ETag : 304 sans corps si l'appareil a déjà cette liste)
 - ``PUT    /api/history/sessions/{id}``     : crée ou met à jour une session
 - ``DELETE /api/history/sessions/{id}``     : supprime une session (sur tous les appareils)
 - ``POST   /api/history/sessions/import``   : envoie d'un coup l'historique local
@@ -14,11 +15,13 @@ locale (affichage immédiat, hors ligne) et la synchronisent ici.
 
 from __future__ import annotations
 
+import gzip
+import hashlib
 import json
 import time
 from typing import Any, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -101,17 +104,23 @@ def _prune(db: Session, user_id: int) -> None:
             _tombstone(r)
 
 
-def _list(db: Session, user_id: int) -> list[dict[str, Any]]:
+def _raw_list(db: Session, user_id: int) -> list[str]:
+    """Le JSON enregistré de chaque session, plus récentes d'abord."""
     rows = db.scalars(
-        select(HistorySession)
+        select(HistorySession.data)
         .where(HistorySession.user_id == user_id, HistorySession.deleted.is_(False))
-        .order_by(HistorySession.updated_at_ms.desc())
+        # session_id : ordre stable à date égale, sinon l'ETag changerait sans raison.
+        .order_by(HistorySession.updated_at_ms.desc(), HistorySession.session_id)
         .limit(MAX_SESSIONS)
     ).all()
+    return [r or "" for r in rows]
+
+
+def _parse(raw: list[str]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for r in rows:
+    for data in raw:
         try:
-            s = json.loads(r.data or "")
+            s = json.loads(data)
         except ValueError:
             continue
         if isinstance(s, dict):
@@ -119,13 +128,45 @@ def _list(db: Session, user_id: int) -> list[dict[str, Any]]:
     return out
 
 
+def _list(db: Session, user_id: int) -> list[dict[str, Any]]:
+    return _parse(_raw_list(db, user_id))
+
+
+def _etag(user_id: int, raw: list[str]) -> str:
+    h = hashlib.sha256(str(user_id).encode())
+    for data in raw:
+        h.update(b"\0")
+        h.update(data.encode())
+    # « W/ » : même contenu, compressé ou non.
+    return f'W/"{h.hexdigest()[:32]}"'
+
+
+def _same_etag(if_none_match: Optional[str], etag: str) -> bool:
+    tags = [t.strip() for t in (if_none_match or "").split(",")]
+    return any(t == "*" or t.removeprefix("W/") == etag.removeprefix("W/") for t in tags)
+
+
 @router.get("/history/sessions")
 def list_sessions(
+    request: Request,
     user: Optional[User] = Depends(require_user),
     db: Session = Depends(get_db),
 ):
     u = _user_or_403(user)
-    return {"sessions": _list(db, u.id)}
+    raw = _raw_list(db, u.id)
+    etag = _etag(u.id, raw)
+    headers = {
+        "ETag": etag,
+        "Cache-Control": "private, no-cache",
+        "Vary": "Accept-Encoding, Authorization",
+    }
+    if _same_etag(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    body = json.dumps({"sessions": _parse(raw)}, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(body) >= 1000 and "gzip" in (request.headers.get("accept-encoding") or "").lower():
+        body = gzip.compress(body, compresslevel=6)
+        headers["Content-Encoding"] = "gzip"
+    return Response(body, media_type="application/json", headers=headers)
 
 
 @router.put("/history/sessions/{session_id}")

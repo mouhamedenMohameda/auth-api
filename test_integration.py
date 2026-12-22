@@ -631,6 +631,21 @@ def test_history(state: dict) -> None:
     ok = r.status_code == 200 and [s["id"] for s in r.json()["sessions"]] == ["s1"]
     log_test("Le PC voit la session du téléphone", ok and r.json()["sessions"][0]["exercise"] == "Énoncé téléphone", r.text[:160])
 
+    # Liste inchangée : 304 sans corps. Changée : liste complète, compressée.
+    etag = r.headers.get("etag", "")
+    r = get("/api/history/sessions", headers={**a, "If-None-Match": etag})
+    log_test("Historique inchangé → 304 sans corps", bool(etag) and r.status_code == 304 and not r.content, f"HTTP {r.status_code}")
+    r = get("/api/history/sessions", headers={**b, "If-None-Match": etag})
+    log_test("L'ETag d'un compte ne vaut pas pour un autre", r.status_code == 200 and r.json()["sessions"] == [], r.text[:120])
+    # Même date, autre contenu : la liste a changé quand même.
+    put("/api/history/sessions/s1", json_body=_hist("s1", 2_000, "Énoncé téléphone " * 100), headers=a)
+    r = get("/api/history/sessions", headers={**a, "If-None-Match": etag})
+    log_test(
+        "Historique changé → liste complète compressée",
+        r.status_code == 200 and r.headers.get("content-encoding") == "gzip" and r.json()["sessions"][0]["id"] == "s1",
+        f"HTTP {r.status_code} {dict(r.headers)}",
+    )
+
     # Un autre compte ne la voit pas.
     r = get("/api/history/sessions", headers=b)
     log_test("Un autre compte ne voit pas l'historique", r.status_code == 200 and r.json()["sessions"] == [], r.text[:120])
@@ -703,6 +718,34 @@ def test_history(state: dict) -> None:
     log_test("Suppression du compte efface son historique", r.status_code == 200 and left == 0, f"HTTP {r.status_code}, {left} restante(s)")
 
 
+def test_rate_limit(state):
+    section("Limite d'appels : par élève, pas pour tout le site")
+    s2s = s2s_header()
+
+    codes = [get("/api/history/sessions", headers=auth_header(state["tokenB"])).status_code for _ in range(125)]
+    log_test("Un élève qui abuse est bloqué", 429 in codes, str(set(codes)))
+    r = get("/api/history/sessions", headers=auth_header(state["tokenA"]))
+    log_test("…sans bloquer les autres, même IP", r.status_code == 200, f"HTTP {r.status_code}")
+
+    codes = [get("/s2s/dm-credits/me?user_id=1", headers=s2s).status_code for _ in range(150)]
+    log_test("Serveur du site : pas de limite", set(codes) == {200}, str(set(codes)))
+    codes = [get("/s2s/dm-credits/me?user_id=1", headers={"X-Api-Key": "x" * 32}).status_code for _ in range(150)]
+    log_test("Mauvaise clé S2S : toujours limitée", codes[0] == 403 and codes[-1] == 429, str(set(codes)))
+
+    def login_code(headers):
+        # Compte inconnu : pas de bcrypt, l'essai est rapide.
+        return post("/api/auth/login", json_body={"email": "personne@radar-mr.com", "password": "x"}, headers=headers).status_code
+
+    codes = [login_code({**s2s, "X-Client-Ip": "41.188.0.1"}) for _ in range(125)]
+    log_test("Connexions depuis une même IP : limitées", codes[0] == 401 and codes[-1] == 429, str(set(codes)))
+    code = login_code({**s2s, "X-Client-Ip": "41.188.0.2"})
+    log_test("…les autres élèves du site se connectent", code == 401, f"HTTP {code}")
+    codes = [login_code({"X-Client-Ip": f"41.188.1.{i}"}) for i in range(125)]
+    log_test("X-Client-Ip sans la clé : ignorée", codes[-1] == 429, str(set(codes)))
+    codes = [get("/api/history/sessions", headers=auth_header(f"faux{i}")).status_code for i in range(125)]
+    log_test("Faux jetons : limités par IP", codes[-1] == 429, str(set(codes)))
+
+
 # ─── Main ────────────────────────────────────────────────────────────────────
 def main():
     print(f"{BOLD}Lancement du serveur de test sur {BASE}...{RESET}")
@@ -720,6 +763,7 @@ def main():
         test_admin_created_accounts(state)
         test_phone_formats(state)
         test_history(state)
+        test_rate_limit(state)
     finally:
         stop_server(proc)
 
