@@ -22,7 +22,7 @@ import time
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -93,15 +93,22 @@ def _tombstone(row: HistorySession) -> None:
 
 
 def _prune(db: Session, user_id: int) -> None:
-    rows = db.scalars(
-        select(HistorySession).where(
+    """Passe en pierre tombale les sessions au-delà du plafond.
+
+    Appelé à chaque enregistrement : on lit seulement l'identifiant et la date
+    de chaque session, pas leur JSON (jusqu'à 50 corrections complètes)."""
+    rows = db.execute(
+        select(HistorySession.session_id, HistorySession.updated_at_ms).where(
             HistorySession.user_id == user_id, HistorySession.deleted.is_(False)
         )
     ).all()
-    extra = set(ids_beyond_limit([(r.session_id, r.updated_at_ms) for r in rows]))
-    for r in rows:
-        if r.session_id in extra:
-            _tombstone(r)
+    extra = ids_beyond_limit([(sid, upd) for sid, upd in rows])
+    if extra:
+        db.execute(
+            update(HistorySession)
+            .where(HistorySession.user_id == user_id, HistorySession.session_id.in_(extra))
+            .values(deleted=True, data=None)
+        )
 
 
 def _raw_list(db: Session, user_id: int) -> list[str]:

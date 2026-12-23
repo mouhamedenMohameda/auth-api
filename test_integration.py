@@ -696,6 +696,13 @@ def test_history(state: dict) -> None:
     r = post("/api/history/sessions/import", json_body={"sessions": many}, headers=a)
     ids = [s["id"] for s in r.json()["sessions"]] if r.status_code == 200 else []
     log_test("Plafond de 50 sessions", len(ids) == 50 and ids[0] == "m54" and "s1" not in ids and "m4" not in ids, f"{len(ids)} {ids[:3]}")
+    # Une nouvelle session enregistrée une à une fait sortir la plus ancienne.
+    r = put("/api/history/sessions/n1", json_body=_hist("n1", 20_000), headers=a)
+    r = get("/api/history/sessions", headers=a)
+    ids = [s["id"] for s in r.json()["sessions"]] if r.status_code == 200 else []
+    log_test("Plafond tenu à l'enregistrement", len(ids) == 50 and ids[0] == "n1" and "m5" not in ids and "m6" in ids, f"{len(ids)} {ids[:3]} {ids[-2:]}")
+    r = put("/api/history/sessions/m5", json_body=_hist("m5", 30_000), headers=a)
+    log_test("Session sortie du plafond ne revient pas", r.status_code == 200 and r.json()["applied"] is False, r.text[:120])
 
     # Suppression de compte : l'historique part avec.
     r = post(
