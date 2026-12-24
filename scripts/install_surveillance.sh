@@ -12,5 +12,8 @@ fi
 systemctl daemon-reload
 systemctl enable --now bacup-surveillance.timer
 systemctl start bacup-surveillance.service
-journalctl -u bacup-surveillance.service -n 3 --no-pager
+# Attend que journald ait la ligne « site: ok · comptes: ok … ».
+sleep 1
+journalctl -u bacup-surveillance.service --since "-2min" -o cat --no-pager | grep "site:" | tail -1 \
+  || { echo "⚠️ Aucun résultat de contrôle : journalctl -u bacup-surveillance.service -n 30" >&2; exit 1; }
 echo "✅ Surveillance active. Arrêt : systemctl disable --now bacup-surveillance.timer"

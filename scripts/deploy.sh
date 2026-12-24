@@ -76,18 +76,24 @@ fi
 # Curl health endpoint (best-effort : si le endpoint n'existe pas, skip).
 # On capture le code HTTP sans laisser la concaténation foirer si curl
 # échoue (-w '%{http_code}' renvoie déjà '000' en cas d'erreur).
-set +e
-HTTP_CODE=$(curl -s -o /tmp/health.body -w '%{http_code}' --max-time 5 "$HEALTH_URL" 2>/dev/null)
-CURL_RC=$?
-set -e
-if [ -z "$HTTP_CODE" ] || [ "$CURL_RC" -ne 0 -a "$HTTP_CODE" = "" ]; then
-  HTTP_CODE="000"
-fi
+# Le serveur met quelques secondes à ouvrir son port : on réessaie pendant 30 s.
+HTTP_CODE="000"
+for _ in $(seq 15); do
+  HTTP_CODE=$(curl -s -o /tmp/health.body -w '%{http_code}' --max-time 5 "$HEALTH_URL" 2>/dev/null) || true
+  [ "${HTTP_CODE:-000}" != "000" ] && break
+  sleep 2
+done
+HTTP_CODE="${HTTP_CODE:-000}"
 case "$HTTP_CODE" in
   200)
     echo "[deploy] Health check OK ($HEALTH_URL → 200)"
     ;;
-  404|000)
+  000)
+    echo "[deploy] ERREUR : aucune réponse de $HEALTH_URL après 30 s" >&2
+    journalctl -u "$SERVICE" -n 20 --no-pager >&2 || true
+    exit 4
+    ;;
+  404)
     echo "[deploy] (health check sauté — HTTP $HTTP_CODE)"
     ;;
   *)
