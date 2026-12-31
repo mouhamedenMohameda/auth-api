@@ -10,6 +10,7 @@ from admin_sync import email_matches_designated_admin
 from credits_wallet import assert_wallet_can_use
 from database import get_db
 from models import User
+import sessions
 from security import decode_token
 
 
@@ -34,6 +35,11 @@ def get_current_user_optional(
     except (TypeError, ValueError):
         return None
     user = db.get(User, user_id)
+    if user is not None:
+        sid = payload.get("sid")
+        ok, message = sessions.check(db, user.id, sid if isinstance(sid, str) else None)
+        if not ok:
+            raise HTTPException(status_code=401, detail=message)
     return user
 
 

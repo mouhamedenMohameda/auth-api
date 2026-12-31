@@ -108,6 +108,13 @@ class User(Base):
     video_sub_until: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True, default=None
     )
+    # Téléphone lié d'un abonné (identifiant donné par auth-api à l'appli) ;
+    # changé seulement par l'admin. Voir ``sessions.py``.
+    bacup_device_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, default=None)
+    bacup_device_bound_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+    bacup_device_changes: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0", default=0)
 
     topup_requests: Mapped[list["CreditTopUpRequest"]] = relationship(
         "CreditTopUpRequest", back_populates="user", cascade="all, delete-orphan"
@@ -255,6 +262,27 @@ class VideoSubscriptionEvent(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )
+
+
+class BacupSession(Base):
+    """Une connexion BacUp (téléphone ou site). Son ``id`` est le ``sid`` du jeton.
+
+    ``revoked_at`` rempli : session fermée (``revoked_reason`` : remplacee,
+    nouvel_appareil, admin). Voir ``sessions.py``.
+    """
+
+    __tablename__ = "bacup_sessions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    client: Mapped[str] = mapped_column(String(8), nullable=False)
+    device_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_reason: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
 
 
 class HistorySession(Base):

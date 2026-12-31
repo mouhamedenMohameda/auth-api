@@ -25,6 +25,7 @@ from deps import auth_required
 from env_validation import validate_env
 from models import (  # noqa: F401 — charge les tables
     AdminPushToken,
+    BacupSession,
     CreditTopUpRequest,
     DmCreditTransaction,
     HistorySession,
@@ -38,7 +39,7 @@ from models import (  # noqa: F401 — charge les tables
     WalletTransaction,
 )
 from rate_limit import install_rate_limiter
-from routes import admin_alerts, admin_credits, admin_users, admin_video_subs, auth, credits, history, referrals as referrals_routes, s2s, signup as signup_routes
+from routes import admin_alerts, admin_credits, admin_users, admin_sessions, admin_video_subs, auth, credits, history, referrals as referrals_routes, s2s, signup as signup_routes
 from schema_migrate import (
     ensure_credit_schema,
     ensure_dm_credits_schema,
@@ -46,6 +47,7 @@ from schema_migrate import (
     ensure_profile_schema,
     ensure_referrals_schema,
     ensure_video_sub_schema,
+    ensure_bacup_sessions_schema,
 )
 from security import jwt_secret
 
@@ -69,6 +71,7 @@ async def lifespan(_: FastAPI):
     ensure_profile_schema(engine)
     ensure_dm_credits_schema(engine)
     ensure_video_sub_schema(engine)
+    ensure_bacup_sessions_schema(engine)
     try:
         sync_designated_admin()
     except Exception as e:
@@ -102,6 +105,7 @@ app.include_router(credits.router, prefix="/api")
 app.include_router(admin_credits.router, prefix="/api")
 app.include_router(admin_users.router, prefix="/api")
 app.include_router(admin_video_subs.router, prefix="/api")
+app.include_router(admin_sessions.router, prefix="/api")
 app.include_router(admin_alerts.router, prefix="/api")
 app.include_router(referrals_routes.router, prefix="/api")
 app.include_router(history.router, prefix="/api")
