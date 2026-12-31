@@ -25,6 +25,7 @@ from models import (
     HistorySession,
     ReferralEvent,
     User,
+    VideoSubscriptionEvent,
     WalletTransaction,
 )
 from pricing import wallet_units_to_mru_display
@@ -35,6 +36,7 @@ from referrals import (
     normalize_code as normalize_referral_code,
 )
 from rate_limit import limiter
+import video_subs
 from security import create_access_token, hash_password, verify_password
 
 router = APIRouter(tags=["auth"])
@@ -300,6 +302,8 @@ def me(
             "dm_credits": int(u.dm_credits or 0),
             # Mot de passe temporaire donné par l'admin : à changer avant de continuer
             "must_change_password": bool(u.must_change_password),
+            # Abonnement vidéos BacUp : date de fin (ISO) et état
+            **video_subs.state(u),
         },
     }
 
@@ -408,6 +412,7 @@ def delete_account(
     db.execute(delete(DmCreditTransaction).where(DmCreditTransaction.user_id == uid))
     db.execute(delete(WalletTransaction).where(WalletTransaction.user_id == uid))
     db.execute(delete(HistorySession).where(HistorySession.user_id == uid))
+    db.execute(delete(VideoSubscriptionEvent).where(VideoSubscriptionEvent.user_id == uid))
     db.execute(
         delete(ReferralEvent).where(
             or_(ReferralEvent.referrer_user_id == uid, ReferralEvent.referred_user_id == uid)

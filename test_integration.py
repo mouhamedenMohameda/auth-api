@@ -780,6 +780,73 @@ def test_burst(state):
     log_test("Toutes répondent, sans blocage", codes == {200}, f"{codes} en {time.time() - t:.1f} s")
 
 
+def test_video_subs(state: dict) -> None:
+    section("Abonnement vidéos : activation, prolongation, référence unique, arrêt, liste")
+    tokA, tokB, uid = state.get("tokenA"), state.get("tokenB"), state.get("userB_id")
+    if not tokA or not tokB or not uid:
+        log_test("Pré-requis admin + user B", False, "jetons manquants")
+        return
+    from datetime import datetime, timedelta, timezone
+
+    def parse(iso):
+        return datetime.fromisoformat(iso) if iso else None
+
+    r = get("/api/auth/me", headers=auth_header(tokB))
+    u = r.json().get("user", {}) if r.status_code == 200 else {}
+    log_test("Jamais abonné → inactif", u.get("video_sub_active") is False and u.get("video_sub_until") is None, str(u)[:160])
+
+    r = post(f"/api/admin/users/{uid}/video-subscription", json_body={"payment_ref": "abc 123"}, headers=auth_header(tokB))
+    log_test("Élève ne peut pas s'activer lui-même", r.status_code == 403, f"HTTP {r.status_code}")
+
+    r = post(f"/api/admin/users/{uid}/video-subscription", json_body={"payment_ref": "abc 123", "admin_note": "WhatsApp"}, headers=auth_header(tokA))
+    j = r.json() if r.status_code == 200 else {}
+    until1 = parse(j.get("video_sub_until"))
+    now = datetime.now(timezone.utc)
+    ev0 = (j.get("events") or [{}])[0]
+    log_test(
+        "Activation 1 mois → ~30 jours, 100 MRU notés",
+        j.get("video_sub_active") is True and until1 is not None
+        and timedelta(days=29) < until1 - now <= timedelta(days=30, minutes=1)
+        and ev0.get("amount_mru") == 100 and ev0.get("payment_ref") == "ABC123",
+        str(j)[:200],
+    )
+
+    r = post(f"/api/admin/users/{uid}/video-subscription", json_body={"payment_ref": "ABC123"}, headers=auth_header(tokA))
+    log_test("Même référence refusée (409)", r.status_code == 409, f"HTTP {r.status_code}")
+
+    r = post(f"/api/admin/users/{uid}/video-subscription", json_body={"payment_ref": "XYZ-9"}, headers=auth_header(tokA))
+    j = r.json() if r.status_code == 200 else {}
+    until2 = parse(j.get("video_sub_until"))
+    log_test(
+        "Renouvellement en avance → +30 jours sur la date de fin",
+        until1 is not None and until2 is not None and abs((until2 - until1) - timedelta(days=30)) < timedelta(minutes=1),
+        f"{until1} → {until2}",
+    )
+
+    r = get("/api/auth/me", headers=auth_header(tokB))
+    u = r.json().get("user", {}) if r.status_code == 200 else {}
+    log_test("/api/auth/me montre l'abonnement", u.get("video_sub_active") is True and bool(u.get("video_sub_until")), str(u.get("video_sub_until")))
+
+    r = get("/api/admin/video-subscribers", headers=auth_header(tokA))
+    j = r.json() if r.status_code == 200 else {}
+    log_test(
+        "Liste des abonnés + montant du mois",
+        any(s.get("id") == uid for s in j.get("subscribers", [])) and j.get("month", {}).get("amount_mru") == 200,
+        str(j.get("month")),
+    )
+    r = get("/api/admin/video-subscribers?scope=expiring", headers=auth_header(tokA))
+    j = r.json() if r.status_code == 200 else {}
+    log_test("Qui finissent dans 7 jours : pas lui (60 jours)", r.status_code == 200 and all(s.get("id") != uid for s in j.get("subscribers", [])), str(j)[:120])
+
+    r = post(f"/api/admin/users/{uid}/video-subscription/stop", json_body={"admin_note": "erreur"}, headers=auth_header(tokA))
+    j = r.json() if r.status_code == 200 else {}
+    log_test(
+        "Arrêt → inactif, gardé dans le journal",
+        j.get("video_sub_active") is False and [e.get("kind") for e in j.get("events", [])][:1] == ["stop"] and len(j.get("events", [])) == 3,
+        str(j)[:200],
+    )
+
+
 # ─── Main ────────────────────────────────────────────────────────────────────
 def main():
     print(f"{BOLD}Lancement du serveur de test sur {BASE}...{RESET}")
@@ -794,6 +861,7 @@ def main():
         test_admin_flow(state)
         test_s2s(state)
         test_dm_credits(state)
+        test_video_subs(state)
         test_admin_created_accounts(state)
         test_phone_formats(state)
         test_history(state)
