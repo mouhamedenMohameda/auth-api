@@ -59,8 +59,13 @@ def _open(beta_code: Optional[str]) -> bool:
 
 @router.post("/auth/signup/config")
 def config(body: ConfigBody):
-    """L'écran d'inscription s'affiche-t-il ? Sinon : demande à l'admin, comme avant."""
-    return {"enabled": _open(body.beta_code)}
+    """L'écran d'inscription s'affiche-t-il ? Sinon : demande à l'admin, comme avant.
+
+    ``credits`` : crédits offerts à l'inscription, que l'appli annonce à l'élève sans compte
+    (une fois par numéro : un numéro déjà inscrit n'en reçoit pas).
+    """
+    enabled = _open(body.beta_code)
+    return {"enabled": enabled, "credits": signup.welcome_credits() if enabled else 0}
 
 
 @router.post("/auth/signup/start")
