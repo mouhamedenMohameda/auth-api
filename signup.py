@@ -9,7 +9,7 @@
 Rien n'est envoyé à l'élève : recevoir un message est gratuit.
 
 Variables (``.env``) : ``SIGNUP_MODE`` = off (défaut) | beta | on ; en bêta,
-``SIGNUP_BETA_CODE`` est demandé. ``SIGNUP_CREDITS`` (5), ``SIGNUP_DAILY_GIFTS``
+``SIGNUP_BETA_CODE`` est demandé. ``SIGNUP_CREDITS`` (3), ``SIGNUP_DAILY_GIFTS``
 (200 comptes avec crédits par jour ; au-delà, compte créé sans crédits).
 ``WHATSAPP_SIGNUP_NUMBER``, ``WHATSAPP_PHONE_NUMBER_ID``, ``WHATSAPP_APP_SECRET``,
 ``WHATSAPP_VERIFY_TOKEN`` : voir README.
@@ -230,9 +230,14 @@ def _create_account(db: Session, request_id: int, phone: str, now: datetime) -> 
     return "created"
 
 
+def welcome_credits() -> int:
+    """Crédits offerts à l'inscription (1 crédit = 1 question à l'IA)."""
+    return max(0, _env_int("SIGNUP_CREDITS", 3))
+
+
 def _gift(db: Session, phone: str, now: datetime) -> int:
     """Crédits de bienvenue : une fois par numéro, et un nombre limité de comptes par jour."""
-    credits = _env_int("SIGNUP_CREDITS", 5)
+    credits = welcome_credits()
     key = _phone_hash(phone)
     if credits == 0 or db.get(SignupGift, key) is not None:
         return 0

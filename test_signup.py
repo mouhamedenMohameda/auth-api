@@ -74,6 +74,8 @@ with TestClient(app_main.app) as c:
     # Bêta
     cfg = lambda code: c.post("/api/auth/signup/config", json={"beta_code": code}).json()["enabled"]  # noqa: E731
     ok("bêta : fermée sans le code", not cfg(None) and not cfg("faux") and cfg("testeurs"))
+    conf = lambda code: c.post("/api/auth/signup/config", json={"beta_code": code}).json()  # noqa: E731
+    ok("crédits offerts annoncés quand l'inscription est ouverte", conf("testeurs")["credits"] == 3 and conf(None)["credits"] == 0)
     ok("bêta : demande refusée sans le code", start(c, "41000001", beta=None).status_code == 403)
     del os.environ["WHATSAPP_APP_SECRET"]
     ok("WhatsApp pas branché : fermée", not cfg("testeurs"))
@@ -102,9 +104,9 @@ with TestClient(app_main.app) as c:
 
     ok("bon numéro, bon code", wa(c, "22241000001", text) == 200 and users() == n + 1)
     s = status(c, r)
-    ok("connecté avec 5 crédits", s["status"] == "confirmed" and s["credits"] == 5 and "access_token" in s, s)
+    ok("connecté avec 3 crédits", s["status"] == "confirmed" and s["credits"] == 3 and "access_token" in s, s)
     me = c.get("/api/auth/me", headers={"Authorization": f"Bearer {s['access_token']}"}).json()["user"]
-    ok("compte prêt (série, crédits, pas de mot de passe à changer)", (me["bac_filiere"], me["dm_credits"], me["must_change_password"]) == ("C", 5, False), me)
+    ok("compte prêt (série, crédits, pas de mot de passe à changer)", (me["bac_filiere"], me["dm_credits"], me["must_change_password"]) == ("C", 3, False), me)
     ok("connexion donnée une seule fois", status(c, r) == {"status": "done"})
     ok("même message renvoyé : rien de plus", wa(c, "22241000001", text) == 200 and users() == n + 1)
     ok("connexion avec numéro + mot de passe", c.post("/api/auth/login", json={"email": "41000001", "password": PW}).status_code == 200)
@@ -143,7 +145,7 @@ with TestClient(app_main.app) as c:
     r = start(c, "41000004", locale="ar").json()
     ok("message en arabe", re.search("[ء-ي]", unquote(r["whatsapp_url"])) is not None)
     wa(c, "22241000004", "BacUp " + r["code"].translate(str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")))
-    ok("code en chiffres arabes", status(c, r)["credits"] == 5)
+    ok("code en chiffres arabes", status(c, r)["credits"] == 3)
 
     # Même message livré 8 fois en même temps
     r = start(c, "41000005").json()
@@ -151,7 +153,7 @@ with TestClient(app_main.app) as c:
     with ThreadPoolExecutor(8) as pool:
         codes = list(pool.map(lambda _: wa(c, "22241000005", r["code"]), range(8)))
     s = status(c, r)
-    ok("8 livraisons simultanées : un compte, 5 crédits", set(codes) == {200} and users() == before + 1 and s["credits"] == 5, (codes, s))
+    ok("8 livraisons simultanées : un compte, 3 crédits", set(codes) == {200} and users() == before + 1 and s["credits"] == 3, (codes, s))
 
     # Supprimer puis se réinscrire ne redonne pas de crédits
     h = {"Authorization": f"Bearer {s['access_token']}"}
@@ -168,7 +170,7 @@ with TestClient(app_main.app) as c:
         r = start(c, f"4100000{i}").json()
         wa(c, f"2224100000{i}", r["code"])
         gifts.append(status(c, r)["credits"])
-    ok("plafond du jour : compte créé sans crédits au-delà", gifts == [5, 0, 0], gifts)
+    ok("plafond du jour : compte créé sans crédits au-delà", gifts == [3, 0, 0], gifts)
 
     codes = [start(c, "41000020").status_code for _ in range(21)]
     ok("20 demandes par numéro, puis pause", codes[:20] == [200] * 20 and codes[20] == 429, codes)

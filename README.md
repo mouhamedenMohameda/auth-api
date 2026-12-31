@@ -151,7 +151,7 @@ message n'est envoyé à l'élève, donc rien à payer. Détails et protections 
 ```ini
 SIGNUP_MODE=beta                 # off (défaut) | beta (avec le code) | on (tout le monde)
 SIGNUP_BETA_CODE=...             # site : /register?beta=CODE ; appli : debloquemoi://register?beta=CODE
-SIGNUP_CREDITS=5                 # une seule fois par numéro
+SIGNUP_CREDITS=3                 # une seule fois par numéro (1 crédit = 1 question)
 SIGNUP_DAILY_GIFTS=200           # comptes recevant des crédits par jour ; au-delà, compte sans crédits
 WHATSAPP_SIGNUP_NUMBER=222...    # numéro WhatsApp Cloud API
 WHATSAPP_PHONE_NUMBER_ID=...     # Meta > WhatsApp > Configuration de l'API
