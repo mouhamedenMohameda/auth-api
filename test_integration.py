@@ -40,6 +40,8 @@ env = {
     "DATABASE_URL": f"sqlite:///{DATA}/test_integration.db",
     "CORS_ALLOWED_ORIGINS": "http://localhost:3000",
     "AUTH_REQUIRED": "true",
+    # Verrou des sessions BacUp allumé pour les tests (les jetons sans session restent acceptés).
+    "SESSION_UNIQUE": "on",
     "PATH": os.environ["PATH"],
 }
 
@@ -847,6 +849,88 @@ def test_video_subs(state: dict) -> None:
     )
 
 
+def _sid(tok: str) -> str:
+    import base64
+    import json as _json
+
+    part = tok.split(".")[1]
+    return _json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("sid", "")
+
+
+def test_bacup_sessions(state: dict) -> None:
+    section("Sessions BacUp : une session à la fois, téléphone lié pour l'abonné")
+    tokA, uid = state.get("tokenA"), state.get("userB_id")
+    if not tokA or not uid:
+        log_test("Pré-requis admin + user B", False, "jetons manquants")
+        return
+    creds = {"email": "userb@radar-mr.com", "password": "motdepasseTest123", "app": "bacup"}
+    D1, D2 = "telephoneAhmed0000001", "telephoneSidi00000002"
+
+    def login(client: str, device: str | None = None) -> httpx.Response:
+        body = {**creds, "client": client}
+        if device:
+            body["device_id"] = device
+        return post("/api/auth/login", json_body=body)
+
+    def me_status(tok: str) -> int:
+        return get("/api/auth/me", headers=auth_header(tok)).status_code
+
+    r = login("app")
+    j = r.json() if r.status_code == 200 else {}
+    t1, d_new = j.get("access_token", ""), j.get("device_id", "")
+    log_test("Connexion appli sans identifiant → le serveur en donne un", r.status_code == 200 and len(d_new) >= 16 and bool(_sid(t1)), r.text[:120])
+
+    r = login("app", D2)
+    t2 = r.json().get("access_token", "") if r.status_code == 200 else ""
+    log_test("Compte sans abonnement : 2e téléphone accepté", r.status_code == 200, f"HTTP {r.status_code}")
+    log_test("… et l'ancienne session est fermée (401)", me_status(t1) == 401 and me_status(t2) == 200, "")
+    r = get("/api/auth/me", headers=auth_header(t1))
+    log_test("Message « ouvert sur un autre appareil »", "autre appareil" in r.text, r.text[:120])
+
+    r = login("web")
+    w1 = r.json().get("access_token", "") if r.status_code == 200 else ""
+    log_test("Session web à côté du téléphone", r.status_code == 200 and me_status(t2) == 200 and me_status(w1) == 200, "")
+
+    r = post(f"/api/admin/users/{uid}/video-subscription", json_body={"payment_ref": "SESS-1"}, headers=auth_header(tokA))
+    log_test("Activation de l'abonnement", r.status_code == 200, f"HTTP {r.status_code}")
+    r = get(f"/api/admin/users/{uid}/device", headers=auth_header(tokA))
+    j = r.json() if r.status_code == 200 else {}
+    log_test("Le téléphone connecté devient l'appareil lié", j.get("device_bound") is True and j.get("device_hint") == D2[-6:], str(j))
+
+    r = login("app", D1)
+    log_test("Abonné : autre téléphone refusé (403)", r.status_code == 403 and "WhatsApp" in r.text and me_status(t2) == 200, f"HTTP {r.status_code} {r.text[:100]}")
+
+    r = login("app", D2)
+    t3 = r.json().get("access_token", "") if r.status_code == 200 else ""
+    log_test("Abonné : son téléphone se reconnecte", r.status_code == 200 and me_status(t3) == 200 and me_status(t2) == 401, f"HTTP {r.status_code}")
+
+    r = get(f"/s2s/bacup/session?user_id={uid}&sid={_sid(t3)}", headers=s2s_header())
+    j = r.json() if r.status_code == 200 else {}
+    log_test(
+        "S2S : session valide, téléphone lié, abonné",
+        j.get("valid") is True and j.get("client") == "app" and j.get("is_bound_device") is True and j.get("video_sub_active") is True,
+        str(j),
+    )
+    r = get(f"/s2s/bacup/session?user_id={uid}&sid={_sid(w1)}", headers=s2s_header())
+    j = r.json() if r.status_code == 200 else {}
+    log_test("S2S : session web, pas le téléphone lié", j.get("valid") is True and j.get("client") == "web" and j.get("is_bound_device") is False, str(j))
+    r = get(f"/s2s/bacup/session?user_id={uid}&sid={_sid(t2)}", headers=s2s_header())
+    j = r.json() if r.status_code == 200 else {}
+    log_test("S2S : session fermée → invalide", j.get("valid") is False, str(j))
+
+    r = post(f"/api/admin/users/{uid}/device/allow-new", headers=auth_header(tokA))
+    log_test("Admin autorise un nouveau téléphone → l'ancien est déconnecté", r.status_code == 200 and me_status(t3) == 401, f"HTTP {r.status_code}")
+    r = login("app", D1)
+    r2 = get(f"/api/admin/users/{uid}/device", headers=auth_header(tokA))
+    j = r2.json() if r2.status_code == 200 else {}
+    log_test("Le nouveau téléphone se connecte et devient l'appareil lié", r.status_code == 200 and j.get("device_hint") == D1[-6:] and j.get("device_changes") == 1, str(j))
+
+    r = post(f"/api/admin/users/{uid}/sessions/revoke-all", headers=auth_header(tokA))
+    log_test("Admin déconnecte partout (site compris)", r.status_code == 200 and me_status(w1) == 401, f"HTTP {r.status_code}")
+
+    log_test("Ancien jeton sans session (autres applis) toujours accepté", me_status(state["tokenB"]) == 200, "")
+
+
 # ─── Main ────────────────────────────────────────────────────────────────────
 def main():
     print(f"{BOLD}Lancement du serveur de test sur {BASE}...{RESET}")
@@ -862,6 +946,7 @@ def main():
         test_s2s(state)
         test_dm_credits(state)
         test_video_subs(state)
+        test_bacup_sessions(state)
         test_admin_created_accounts(state)
         test_phone_formats(state)
         test_history(state)

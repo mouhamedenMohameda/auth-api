@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+import sessions
 import video_subs
 from credits_wallet import as_utc_aware, utc_now
 from database import get_db
@@ -87,6 +88,8 @@ def admin_video_sub_activate(
         )
     except video_subs.RefAlreadyUsed as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
+    # Le téléphone avec lequel l'élève est connecté devient son appareil.
+    sessions.bind_current_device(db, u)
     return _detail(db, u)
 
 

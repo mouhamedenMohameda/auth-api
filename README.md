@@ -58,6 +58,20 @@ Payé sur WhatsApp, activé par l'admin. Un mois = `VIDEO_SUB_DAYS` jours (30) p
 | `POST /api/admin/users/{id}/video-subscription/stop` | Arrêter tout de suite (erreur d'activation) |
 | `GET  /api/admin/video-subscribers?scope=active\|expiring` | Abonnés actifs ou qui finissent dans 7 jours + montant du mois |
 
+### 📱 Sessions BacUp (un téléphone par abonné)
+
+Le site et l'appli BacUp envoient `app: "bacup"`, `client: "app"|"web"` et (appli) `device_id` à `/api/auth/login` et `/api/auth/signup/status`. Le jeton porte alors un `sid`. Voir `sessions.py`.
+
+- `SESSION_UNIQUE=on` : une seule session par type (téléphone, site) ; un abonné ne se connecte que depuis son téléphone lié (403 sinon). Éteint par défaut : tout est enregistré, rien n'est refusé.
+- `SESSION_LEGACY_TOKENS=reject` : refuse aussi les jetons sans `sid` (à n'allumer que si aucune autre appli n'utilise auth-api).
+
+| Endpoint | Description |
+|---|---|
+| `GET  /api/admin/users/{id}/device` | Téléphone lié, dernière activité, sessions ouvertes |
+| `POST /api/admin/users/{id}/device/allow-new` | Autoriser un nouveau téléphone (déconnecte l'ancien) |
+| `POST /api/admin/users/{id}/sessions/revoke-all` | Déconnecter partout |
+| `GET  /s2s/bacup/session?user_id=&sid=` | Pour le site : session ouverte ?, téléphone ou site, téléphone lié, abonnement |
+
 ### 🤝 Parrainage (`/api/referrals/me`)
 
 Code public + stats du compte courant.

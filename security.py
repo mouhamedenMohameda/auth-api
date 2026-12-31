@@ -31,7 +31,7 @@ def verify_password(plain: str, hashed: str) -> bool:
     return pwd_context.verify(plain, hashed)
 
 
-def create_access_token(user_id: int, email: str) -> str:
+def create_access_token(user_id: int, email: str, sid: Optional[str] = None) -> str:
     now = datetime.now(timezone.utc)
     expire = now + timedelta(days=ACCESS_TOKEN_EXPIRE_DAYS)
     payload: dict[str, Any] = {
@@ -40,6 +40,9 @@ def create_access_token(user_id: int, email: str) -> str:
         "iat": int(now.timestamp()),
         "exp": int(expire.timestamp()),
     }
+    if sid:
+        # Session BacUp (sessions.py) : une session fermée rend le jeton refusé.
+        payload["sid"] = sid
     return jwt.encode(payload, jwt_secret(), algorithm=JWT_ALGORITHM)
 
 

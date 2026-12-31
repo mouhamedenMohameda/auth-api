@@ -28,8 +28,10 @@ from credits_wallet import (
     wallet_block_reason,
 )
 import dm_credits
+import sessions
+import video_subs
 from database import get_db
-from models import User, WalletTransaction
+from models import BacupSession, User, WalletTransaction
 from pricing import wallet_units_to_mru_display
 
 router = APIRouter(tags=["s2s"])
@@ -350,3 +352,30 @@ def dm_credits_refund(
     tx = dm_credits.refund(db, body.user_id, body.transaction_id, app_id=app_id, note=body.note)
     u = db.get(User, body.user_id)
     return DmRefundResponse(refunded=tx is not None, credits=int(u.dm_credits or 0))
+
+
+
+@router.get("/bacup/session")
+def bacup_session_check(
+    user_id: int,
+    sid: Optional[str] = None,
+    db: Session = Depends(get_db),
+    app_id: str = Depends(require_s2s_app),  # noqa: ARG001
+):
+    """Pour le site BacUp : la session de ce jeton est-elle encore ouverte, et de quel type ?
+
+    Le site vérifie la signature du jeton lui-même ; il demande ici ce que la
+    signature ne dit pas (session fermée, téléphone ou site, abonnement).
+    """
+    u = _user_or_404(db, user_id)
+    ok, message = sessions.check(db, u.id, sid)
+    row = db.get(BacupSession, sid) if sid else None
+    client = row.client if row is not None and row.user_id == u.id else None
+    return {
+        "valid": ok,
+        "message": message,
+        "client": client,
+        # Le téléphone lié de l'abonné (le site ne donne les vidéos payantes qu'à lui).
+        "is_bound_device": bool(client == "app" and row is not None and row.device_id and row.device_id == u.bacup_device_id),
+        **video_subs.state(u),
+    }

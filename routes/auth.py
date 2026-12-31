@@ -20,6 +20,7 @@ from admin_sync import apply_designated_admin, designated_admin_email_lower, ema
 from database import get_db
 from deps import auth_required, get_current_user_optional, require_user
 from models import (
+    BacupSession,
     CreditTopUpRequest,
     DmCreditTransaction,
     HistorySession,
@@ -36,6 +37,7 @@ from referrals import (
     normalize_code as normalize_referral_code,
 )
 from rate_limit import limiter
+import sessions
 import video_subs
 from security import create_access_token, hash_password, verify_password
 
@@ -122,10 +124,38 @@ class RegisterBody(BaseModel):
         return normalize_whatsapp(str(v).strip())
 
 
-class LoginBody(BaseModel):
+class BacupClientFields(BaseModel):
+    """Champs envoyés par BacUp (site et appli) pour ouvrir une session BacUp (sessions.py).
+
+    Sans ``app`` : ancien client ou autre appli (LectureAI) → jeton sans session.
+    """
+
+    app: Optional[str] = Field(default=None, max_length=16)
+    client: Optional[str] = Field(default=None, max_length=8)
+    device_id: Optional[str] = Field(default=None, max_length=64)
+
+
+class LoginBody(BacupClientFields):
     # E-mail OU numéro WhatsApp (les comptes créés par l'admin se connectent au numéro).
     email: str = Field(min_length=3, max_length=254)
     password: str
+
+
+def issue_token(db: Session, user: User, fields: Optional[BacupClientFields] = None) -> dict:
+    """Jeton de connexion ; pour BacUp, ouvre aussi une session (et lie le téléphone d'un abonné).
+
+    Lève 403 si l'abonné se connecte depuis un téléphone qui n'est pas le sien (verrou allumé).
+    """
+    if fields is None or (fields.app or "").strip().lower() != "bacup":
+        return {"access_token": create_access_token(user.id, user.email), "token_type": "bearer"}
+    try:
+        sess, device = sessions.open_session(db, user, client=(fields.client or "app"), device_id=fields.device_id)
+    except sessions.DeviceRefused as e:
+        raise HTTPException(status_code=403, detail=str(e)) from None
+    out: dict = {"access_token": create_access_token(user.id, user.email, sid=sess.id), "token_type": "bearer"}
+    if device:
+        out["device_id"] = device
+    return out
 
 
 class ChangePasswordBody(BaseModel):
@@ -249,12 +279,7 @@ def login(request: Request, body: LoginBody, db: Session = Depends(get_db)):
         if user is None or not verify_password(body.password, user.password_hash):
             raise HTTPException(status_code=401, detail="Numéro ou mot de passe incorrect.")
     if user and verify_password(body.password, user.password_hash):
-        token = create_access_token(user.id, user.email)
-        return {
-            "access_token": token,
-            "token_type": "bearer",
-            "user": _user_payload(user),
-        }
+        return {**issue_token(db, user, body), "user": _user_payload(user)}
     if user is None and email in _LEGACY_REREGISTER_LOGIN_HINT_EMAILS:
         raise HTTPException(status_code=401, detail=_LEGACY_REREGISTER_LOGIN_HINT_DETAIL)
     raise HTTPException(status_code=401, detail="E-mail ou mot de passe incorrect.")
@@ -413,6 +438,7 @@ def delete_account(
     db.execute(delete(WalletTransaction).where(WalletTransaction.user_id == uid))
     db.execute(delete(HistorySession).where(HistorySession.user_id == uid))
     db.execute(delete(VideoSubscriptionEvent).where(VideoSubscriptionEvent.user_id == uid))
+    db.execute(delete(BacupSession).where(BacupSession.user_id == uid))
     db.execute(
         delete(ReferralEvent).where(
             or_(ReferralEvent.referrer_user_id == uid, ReferralEvent.referred_user_id == uid)

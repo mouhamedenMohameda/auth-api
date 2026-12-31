@@ -16,8 +16,7 @@ from database import get_db
 from deps import auth_required
 from phone_norm import normalize_whatsapp
 from rate_limit import limiter
-from routes.auth import _user_payload
-from security import create_access_token
+from routes.auth import BacupClientFields, _user_payload, issue_token
 
 router = APIRouter(tags=["signup"])
 logger = logging.getLogger(__name__)
@@ -50,7 +49,7 @@ class StartBody(ConfigBody):
         return f or None
 
 
-class StatusBody(BaseModel):
+class StatusBody(BacupClientFields):
     request: str = Field(min_length=20, max_length=100)
 
 
@@ -84,8 +83,7 @@ def status(body: StatusBody, db: Session = Depends(get_db)):
     return {
         "status": state,
         "credits": credits,
-        "access_token": create_access_token(user.id, user.email),
-        "token_type": "bearer",
+        **issue_token(db, user, body),
         "user": _user_payload(user),
     }
 

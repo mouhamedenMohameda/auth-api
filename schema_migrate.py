@@ -103,3 +103,11 @@ def ensure_video_sub_schema(engine: Engine) -> None:
     """Abonnement vidéos : colonne ``users.video_sub_until`` (la table du journal
     ``video_subscription_events`` est créée par ``metadata.create_all``)."""
     _add_column_safe(engine, "users", "video_sub_until", "TIMESTAMP NULL")
+
+
+def ensure_bacup_sessions_schema(engine: Engine) -> None:
+    """Sessions BacUp : téléphone lié d'un abonné (la table ``bacup_sessions``
+    est créée par ``metadata.create_all``)."""
+    _add_column_safe(engine, "users", "bacup_device_id", "VARCHAR(64) NULL")
+    _add_column_safe(engine, "users", "bacup_device_bound_at", "TIMESTAMP NULL")
+    _add_column_safe(engine, "users", "bacup_device_changes", "INTEGER NOT NULL DEFAULT 0")
