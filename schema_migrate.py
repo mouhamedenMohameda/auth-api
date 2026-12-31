@@ -97,3 +97,9 @@ def ensure_dm_credits_schema(engine: Engine) -> None:
         logger.info("schema_migrate: free hints encore valides reportés en crédits Débloque-moi")
     except Exception as e:
         logger.warning("schema_migrate: report des free hints impossible (%s)", e)
+
+
+def ensure_video_sub_schema(engine: Engine) -> None:
+    """Abonnement vidéos : colonne ``users.video_sub_until`` (la table du journal
+    ``video_subscription_events`` est créée par ``metadata.create_all``)."""
+    _add_column_safe(engine, "users", "video_sub_until", "TIMESTAMP NULL")

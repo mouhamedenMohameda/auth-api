@@ -11,6 +11,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 import dm_credits
+import video_subs
 from credits_logic import topup_approve_extend_days_default
 from credits_wallet import utc_now
 from database import get_db
@@ -208,6 +209,7 @@ def _admin_user_summary(u: User) -> dict:
         "dm_credits": int(u.dm_credits or 0),
         "whatsapp_phone": u.whatsapp_phone,
         "must_change_password": bool(u.must_change_password),
+        **video_subs.state(u),
     }
 
 

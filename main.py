@@ -34,16 +34,18 @@ from models import (  # noqa: F401 — charge les tables
     SignupGift,
     SignupRequest,
     User,
+    VideoSubscriptionEvent,
     WalletTransaction,
 )
 from rate_limit import install_rate_limiter
-from routes import admin_alerts, admin_credits, admin_users, auth, credits, history, referrals as referrals_routes, s2s, signup as signup_routes
+from routes import admin_alerts, admin_credits, admin_users, admin_video_subs, auth, credits, history, referrals as referrals_routes, s2s, signup as signup_routes
 from schema_migrate import (
     ensure_credit_schema,
     ensure_dm_credits_schema,
     ensure_free_hints_schema,
     ensure_profile_schema,
     ensure_referrals_schema,
+    ensure_video_sub_schema,
 )
 from security import jwt_secret
 
@@ -66,6 +68,7 @@ async def lifespan(_: FastAPI):
     ensure_free_hints_schema(engine)
     ensure_profile_schema(engine)
     ensure_dm_credits_schema(engine)
+    ensure_video_sub_schema(engine)
     try:
         sync_designated_admin()
     except Exception as e:
@@ -98,6 +101,7 @@ app.include_router(auth.router, prefix="/api")
 app.include_router(credits.router, prefix="/api")
 app.include_router(admin_credits.router, prefix="/api")
 app.include_router(admin_users.router, prefix="/api")
+app.include_router(admin_video_subs.router, prefix="/api")
 app.include_router(admin_alerts.router, prefix="/api")
 app.include_router(referrals_routes.router, prefix="/api")
 app.include_router(history.router, prefix="/api")

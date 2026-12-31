@@ -47,6 +47,17 @@ Docs interactives : http://localhost:8000/docs
 | `GET  /api/admin/users/search?email=...` | Chercher utilisateur |
 | `POST /api/admin/users/{id}/grant-wallet` | Créditer manuellement |
 
+### 🎬 Abonnement vidéos BacUp (`/api/admin/...`)
+
+Payé sur WhatsApp, activé par l'admin. Un mois = `VIDEO_SUB_DAYS` jours (30) pour `VIDEO_SUB_PRICE_MRU` MRU (100), sans remboursement. `/api/auth/me` renvoie `video_sub_until` et `video_sub_active`.
+
+| Endpoint | Description |
+|---|---|
+| `GET  /api/admin/users/{id}/video-subscription` | État + journal |
+| `POST /api/admin/users/{id}/video-subscription` | Activer ou prolonger (`months`, `amount_mru`, `payment_ref` unique, `admin_note`) |
+| `POST /api/admin/users/{id}/video-subscription/stop` | Arrêter tout de suite (erreur d'activation) |
+| `GET  /api/admin/video-subscribers?scope=active\|expiring` | Abonnés actifs ou qui finissent dans 7 jours + montant du mois |
+
 ### 🤝 Parrainage (`/api/referrals/me`)
 
 Code public + stats du compte courant.

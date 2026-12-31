@@ -102,6 +102,12 @@ class User(Base):
     # Compte créé par un admin (ou mot de passe réinitialisé par un admin) :
     # l'élève doit choisir son propre mot de passe à la connexion suivante.
     must_change_password: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), default=False)
+    # Abonnement vidéos BacUp (payé sur WhatsApp, activé par l'admin) : date de
+    # fin, NULL = jamais abonné. Les vidéos payantes s'ouvrent tant qu'elle est
+    # dans le futur. Mouvements tracés dans ``video_subscription_events``.
+    video_sub_until: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
 
     topup_requests: Mapped[list["CreditTopUpRequest"]] = relationship(
         "CreditTopUpRequest", back_populates="user", cascade="all, delete-orphan"
@@ -223,6 +229,31 @@ class DmCreditTransaction(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class VideoSubscriptionEvent(Base):
+    """Journal de l'abonnement vidéos : chaque activation, prolongation ou arrêt.
+
+    ``kind`` : activate | stop. ``payment_ref`` (référence de la transaction
+    reçue sur WhatsApp) est unique : une même preuve ne sert qu'une fois.
+    """
+
+    __tablename__ = "video_subscription_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    days: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    amount_mru: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    payment_ref: Mapped[Optional[str]] = mapped_column(String(64), unique=True, nullable=True)
+    until_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    admin_user_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    note: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )
 
 
